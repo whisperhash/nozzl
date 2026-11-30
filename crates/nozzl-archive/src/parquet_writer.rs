@@ -1,32 +1,33 @@
-//! Arrow batch builder + Parquet serializer for chunked event storage.
+//! Columnar buffer and Parquet serializer for chunked event storage.
 //!
 //! Event flow inside a writer task:
 //!
 //! ```text
-//! incoming nostr::Event ─► ChunkBuilder::push() ─► (held in Arrow column builders)
-//!                                                                  │
-//!                                              roll trigger fires  ▼
-//!                                                ChunkBuilder::serialize()
-//!                                                  │
-//!                                                  ├─ sort by (pubkey ASC, created_at DESC)
-//!                                                  ├─ build RecordBatch
-//!                                                  ├─ encode via parquet::arrow::ArrowWriter
-//!                                                  │   (zstd, bloom on id+pubkey, sorting cols)
-//!                                                  └─► Vec<u8> Parquet bytes
+//! nostr::Event -> ChunkBuilder::push() -> flat column buffers
+//!                                              |
+//!                                 roll trigger |
+//!                                              v
+//!                                 ChunkBuilder::serialize()
+//!                                   |- copy the buffers into a RecordBatch
+//!                                   |- sort by (pubkey ASC, created_at DESC)
+//!                                   |- encode with parquet::arrow::ArrowWriter
+//!                                   |    (zstd, bloom filters on id + pubkey,
+//!                                   |    sorting-columns metadata)
+//!                                   '-> Parquet bytes
 //! ```
 //!
-//! Schema is universal across event kinds — `d_tag` projection is NULL for any
-//! event whose first `d` tag is absent. See `docs/design.md` and the storage
-//! plan in the project memory for rationale.
+//! The schema is universal across event kinds. `d_tag` holds
+//! `Tags::identifier()`: the value of the event's first `d` tag when that tag
+//! has exactly two elements, NULL otherwise. See `docs/design.md`.
 
+use std::mem::size_of;
 use std::sync::Arc;
 
-use arrow::array::{
-    ArrayRef, Int32Array, Int64Array, ListArray, RecordBatch, StringArray, StringBuilder,
-};
-use arrow::buffer::OffsetBuffer;
+use arrow::array::{ArrayRef, Int32Array, Int64Array, ListArray, RecordBatch, StringArray};
+use arrow::buffer::{Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::compute::{lexsort_to_indices, take, SortColumn, SortOptions};
 use arrow::datatypes::{DataType, Field, Schema};
+use arrow::error::ArrowError;
 use nostr::Event;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
@@ -39,113 +40,143 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ChunkSerializeError {
     #[error("arrow error: {0}")]
-    Arrow(#[from] arrow::error::ArrowError),
+    Arrow(#[from] ArrowError),
     #[error("parquet error: {0}")]
     Parquet(#[from] ParquetError),
 }
 
-/// Builder that accumulates events into per-column buffers, ready to be
+/// Buffers below this many bytes double when they grow; larger ones grow by a
+/// quarter. Once a buffer holds more than twice this, it allocates at most a
+/// quarter more than it holds.
+const GROWTH_DOUBLING_LIMIT: usize = 1024 * 1024;
+
+/// The capacity, in elements, a buffer gets on its first growth.
+const GROWTH_FIRST_ELEMENTS: usize = 16;
+
+/// Builder that accumulates events into flat column buffers, ready to be
 /// serialized to a Parquet chunk on roll.
 ///
-/// Memory layout:
-/// - String columns are append-only `String`s (cheap to grow, single allocation
-///   reused).
-/// - Tag column is held as a flat `Vec<Vec<Vec<String>>>` until serialize time.
-///   The doubly-nested `ListArray` builder is awkward; assembling at the end
-///   from a Vec is simpler and runs once per chunk.
+/// Every column is held the way Arrow lays it out, so a buffer costs about
+/// what its data does:
+/// - a string column is one byte buffer holding every value back to back,
+///   plus an `i32` offset per value ([`Utf8Column`]);
+/// - tags use the same layout: every tag string of every event in one string
+///   column, then `i32` offsets delimiting each tag's strings and each
+///   event's tags, which are exactly the three levels of the chunk's
+///   `List<List<Utf8>>` `tags` column;
+/// - integer columns are plain vectors.
+///
+/// Holding each value as its own heap allocation instead would cost several
+/// times the data: a follow list's `["p", <64 hex chars>]` tag is 65 bytes of
+/// strings, and three allocations.
+///
+/// Buffers grow by doubling while small and by a quarter once they pass
+/// [`GROWTH_DOUBLING_LIMIT`]. [`Self::allocated_bytes`] is the sum of their
+/// capacities, and it is what the writer's size roll and the
+/// `chunk_buffer_bytes` metric read.
 ///
 /// `ingested_at` is taken at receipt and stored alongside the event so replays
 /// from WAL preserve the original observation time, decoupled from
 /// `created_at` (author-claimed).
+#[derive(Default)]
 pub struct ChunkBuilder {
-    ids: Vec<String>,
-    pubkeys: Vec<String>,
+    ids: Utf8Column,
+    pubkeys: Utf8Column,
     kinds: Vec<i32>,
     created_at: Vec<i64>,
-    contents: Vec<String>,
-    tags: Vec<Vec<Vec<String>>>,
-    sigs: Vec<String>,
-    d_tags: Vec<Option<String>>,
+    contents: Utf8Column,
+    /// Every tag string of every buffered event, in order.
+    tag_strings: Utf8Column,
+    /// Tag `j` is strings `tag_offsets[j]..tag_offsets[j + 1]` of
+    /// `tag_strings`. Empty until the first event, then one longer than the
+    /// number of tags.
+    tag_offsets: Vec<i32>,
+    /// Event `i` has tags `event_tag_offsets[i]..event_tag_offsets[i + 1]`.
+    /// Empty until the first event, then one longer than the number of events.
+    event_tag_offsets: Vec<i32>,
+    sigs: Utf8Column,
+    /// An empty string where the event has no `d_tag`; `d_tag_present` says
+    /// which rows are NULL.
+    d_tags: Utf8Column,
+    d_tag_present: Vec<bool>,
     ingested_at: Vec<i64>,
-    estimated_bytes: usize,
-}
-
-impl Default for ChunkBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl ChunkBuilder {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            ids: Vec::new(),
-            pubkeys: Vec::new(),
-            kinds: Vec::new(),
-            created_at: Vec::new(),
-            contents: Vec::new(),
-            tags: Vec::new(),
-            sigs: Vec::new(),
-            d_tags: Vec::new(),
-            ingested_at: Vec::new(),
-            estimated_bytes: 0,
-        }
+        Self::default()
     }
 
     /// Push one event. `ingested_at` is the writer's wall-clock at receipt.
+    ///
+    /// # Panics
+    ///
+    /// If a column would pass Arrow's 2 GiB offset range (see
+    /// [`arrow_offset`]).
     pub fn push(&mut self, event: &Event, ingested_at: u64) {
-        let id = event.id.to_hex();
-        let pubkey = event.pubkey.to_hex();
-        let content = event.content.clone();
-        let sig = event.sig.to_string();
-        let d_tag = event.tags.identifier().map(str::to_owned);
+        self.ids.push(&event.id.to_hex());
+        self.pubkeys.push(&event.pubkey.to_hex());
+        push_grown(&mut self.kinds, i32::from(event.kind.as_u16()));
+        push_grown(
+            &mut self.created_at,
+            i64::try_from(event.created_at.as_secs()).unwrap_or(i64::MAX),
+        );
+        self.contents.push(&event.content);
 
-        // Pre-tally an approximate byte count for the chunk-roll-size check.
-        // Underestimates compression — that's fine, the threshold is a soft
-        // upper bound, not an SLA.
-        let mut size = id.len() + pubkey.len() + content.len() + sig.len() + 24;
-        if let Some(ref d) = d_tag {
-            size += d.len();
+        if self.event_tag_offsets.is_empty() {
+            push_grown(&mut self.event_tag_offsets, 0);
+            push_grown(&mut self.tag_offsets, 0);
         }
+        for tag in event.tags.iter() {
+            for value in tag.as_slice() {
+                self.tag_strings.push(value);
+            }
+            push_grown(&mut self.tag_offsets, arrow_offset(self.tag_strings.len()));
+        }
+        push_grown(
+            &mut self.event_tag_offsets,
+            arrow_offset(self.tag_offsets.len() - 1),
+        );
 
-        let tag_rows: Vec<Vec<String>> = event
-            .tags
-            .iter()
-            .map(|t| {
-                let row = t.as_slice().to_vec();
-                size += row.iter().map(String::len).sum::<usize>() + row.len() * 2;
-                row
-            })
-            .collect();
-
-        self.ids.push(id);
-        self.pubkeys.push(pubkey);
-        self.kinds.push(i32::from(event.kind.as_u16()));
-        self.created_at
-            .push(i64::try_from(event.created_at.as_secs()).unwrap_or(i64::MAX));
-        self.contents.push(content);
-        self.tags.push(tag_rows);
-        self.sigs.push(sig);
-        self.d_tags.push(d_tag);
-        self.ingested_at
-            .push(i64::try_from(ingested_at).unwrap_or(i64::MAX));
-        self.estimated_bytes = self.estimated_bytes.saturating_add(size);
+        self.sigs.push(&event.sig.to_string());
+        let d_tag = event.tags.identifier();
+        self.d_tags.push(d_tag.unwrap_or(""));
+        push_grown(&mut self.d_tag_present, d_tag.is_some());
+        push_grown(
+            &mut self.ingested_at,
+            i64::try_from(ingested_at).unwrap_or(i64::MAX),
+        );
     }
 
     #[must_use]
     pub fn row_count(&self) -> usize {
-        self.ids.len()
+        self.kinds.len()
     }
 
+    /// Bytes of heap this builder holds: the sum of its buffers' capacities.
+    /// The allocator may round each allocation up by a few bytes; nothing
+    /// else is left out. The writer rolls a chunk once this reaches
+    /// `chunk_max_size_bytes`.
     #[must_use]
-    pub fn estimated_bytes(&self) -> usize {
-        self.estimated_bytes
+    pub fn allocated_bytes(&self) -> usize {
+        self.ids.allocated_bytes()
+            + self.pubkeys.allocated_bytes()
+            + allocated(&self.kinds)
+            + allocated(&self.created_at)
+            + self.contents.allocated_bytes()
+            + self.tag_strings.allocated_bytes()
+            + allocated(&self.tag_offsets)
+            + allocated(&self.event_tag_offsets)
+            + self.sigs.allocated_bytes()
+            + self.d_tags.allocated_bytes()
+            + allocated(&self.d_tag_present)
+            + allocated(&self.ingested_at)
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
+        self.kinds.is_empty()
     }
 
     /// Sort the buffered rows by `(pubkey ASC, created_at DESC)`, encode to
@@ -160,36 +191,146 @@ impl ChunkBuilder {
 
     /// Build a `RecordBatch` from the buffered rows in arrival order. Public
     /// for tests; production path goes through `serialize()`. Borrows the
-    /// builder; the Arrow constructors allocate their own contiguous buffers
-    /// and copy bytes in, so the source `Vec`s remain owned and reusable.
+    /// builder: the Arrow arrays get copies of the buffers, so the builder
+    /// stays intact for a retry.
     pub fn to_record_batch(&self) -> Result<RecordBatch, ChunkSerializeError> {
-        let id = StringArray::from_iter_values(self.ids.iter());
-        let pubkey = StringArray::from_iter_values(self.pubkeys.iter());
-        let kind = Int32Array::from_iter_values(self.kinds.iter().copied());
-        let created_at = Int64Array::from_iter_values(self.created_at.iter().copied());
-        let content = StringArray::from_iter_values(self.contents.iter());
-        let sig = StringArray::from_iter_values(self.sigs.iter());
-        let d_tag: StringArray = self.d_tags.iter().map(|o| o.as_deref()).collect();
-        let ingested_at = Int64Array::from_iter_values(self.ingested_at.iter().copied());
-        let tags = build_tags_array(&self.tags);
+        let d_tag_nulls = if self.d_tag_present.iter().all(|&present| present) {
+            None
+        } else {
+            Some(NullBuffer::from(self.d_tag_present.as_slice()))
+        };
+        let tags = ListArray::try_new(
+            tag_field(),
+            offset_buffer(&self.event_tag_offsets),
+            Arc::new(ListArray::try_new(
+                tag_string_field(),
+                offset_buffer(&self.tag_offsets),
+                Arc::new(self.tag_strings.to_array(None)?),
+                None,
+            )?),
+            None,
+        )?;
 
-        let schema = nozzl_schema();
         let batch = RecordBatch::try_new(
-            schema,
+            nozzl_schema(),
             vec![
-                Arc::new(id),
-                Arc::new(pubkey),
-                Arc::new(kind),
-                Arc::new(created_at),
-                Arc::new(content),
+                Arc::new(self.ids.to_array(None)?),
+                Arc::new(self.pubkeys.to_array(None)?),
+                Arc::new(Int32Array::from(self.kinds.clone())),
+                Arc::new(Int64Array::from(self.created_at.clone())),
+                Arc::new(self.contents.to_array(None)?),
                 Arc::new(tags),
-                Arc::new(sig),
-                Arc::new(d_tag),
-                Arc::new(ingested_at),
+                Arc::new(self.sigs.to_array(None)?),
+                Arc::new(self.d_tags.to_array(d_tag_nulls)?),
+                Arc::new(Int64Array::from(self.ingested_at.clone())),
             ],
         )?;
         Ok(batch)
     }
+}
+
+/// A string column as Arrow lays it out: every value's bytes back to back in
+/// `values`, value `i` being `values[offsets[i]..offsets[i + 1]]`. `offsets`
+/// stays empty until the first value, so an idle builder allocates nothing.
+#[derive(Default)]
+struct Utf8Column {
+    offsets: Vec<i32>,
+    values: Vec<u8>,
+}
+
+impl Utf8Column {
+    fn push(&mut self, value: &str) {
+        if self.offsets.is_empty() {
+            push_grown(&mut self.offsets, 0);
+        }
+        grow_for(&mut self.values, value.len());
+        self.values.extend_from_slice(value.as_bytes());
+        push_grown(&mut self.offsets, arrow_offset(self.values.len()));
+    }
+
+    /// Number of values.
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        allocated(&self.offsets) + allocated(&self.values)
+    }
+
+    /// Copy the column into an Arrow array. The copy validates the offsets
+    /// and the UTF-8, both correct by construction.
+    fn to_array(&self, nulls: Option<NullBuffer>) -> Result<StringArray, ArrowError> {
+        StringArray::try_new(
+            offset_buffer(&self.offsets),
+            Buffer::from_slice_ref(&self.values),
+            nulls,
+        )
+    }
+}
+
+/// Make room for `additional` more elements: double while the buffer is under
+/// [`GROWTH_DOUBLING_LIMIT`] bytes, then grow by a quarter, and never by less
+/// than what is needed. `Vec`'s own growth doubles at every size, which would
+/// leave a large buffer up to half empty.
+fn grow_for<T>(buffer: &mut Vec<T>, additional: usize) {
+    let needed = buffer
+        .len()
+        .checked_add(additional)
+        .expect("chunk buffer length overflows usize");
+    let capacity = buffer.capacity();
+    if needed <= capacity {
+        return;
+    }
+    let step = if capacity.saturating_mul(size_of::<T>()) < GROWTH_DOUBLING_LIMIT {
+        capacity.max(GROWTH_FIRST_ELEMENTS)
+    } else {
+        capacity / 4
+    };
+    let target = capacity.saturating_add(step).max(needed);
+    buffer.reserve_exact(target - buffer.len());
+}
+
+fn push_grown<T>(buffer: &mut Vec<T>, value: T) {
+    grow_for(buffer, 1);
+    buffer.push(value);
+}
+
+/// Bytes of heap a buffer holds.
+fn allocated<T>(buffer: &Vec<T>) -> usize {
+    buffer.capacity() * size_of::<T>()
+}
+
+/// An Arrow offset. `Utf8` and `List` offsets are `i32`, so no column can
+/// pass 2 GiB. A writer rolls long before that while its flushes succeed; if
+/// they keep failing, its buffer keeps growing and the push that would cross
+/// the limit panics, where building the Arrow arrays at flush time would
+/// otherwise fail.
+fn arrow_offset(n: usize) -> i32 {
+    i32::try_from(n).expect("chunk buffer column exceeds Arrow's 2 GiB offset range")
+}
+
+/// An `OffsetBuffer` copied from a builder's offsets; `[0]` while they are
+/// still empty.
+fn offset_buffer(offsets: &[i32]) -> OffsetBuffer<i32> {
+    if offsets.is_empty() {
+        OffsetBuffer::new_empty()
+    } else {
+        OffsetBuffer::new(ScalarBuffer::from(offsets.to_vec()))
+    }
+}
+
+/// One tag string: the item of a tag's list.
+fn tag_string_field() -> Arc<Field> {
+    Arc::new(Field::new("item", DataType::Utf8, false))
+}
+
+/// One tag, a list of strings: the item of an event's `tags` list.
+fn tag_field() -> Arc<Field> {
+    Arc::new(Field::new(
+        "item",
+        DataType::List(tag_string_field()),
+        false,
+    ))
 }
 
 /// The Arrow schema used for every Parquet chunk. One schema across all event
@@ -202,83 +343,16 @@ pub fn nozzl_schema() -> Arc<Schema> {
         Field::new("kind", DataType::Int32, false),
         Field::new("created_at", DataType::Int64, false),
         Field::new("content", DataType::Utf8, false),
-        Field::new(
-            "tags",
-            DataType::List(Arc::new(Field::new(
-                "item",
-                DataType::List(Arc::new(Field::new("item", DataType::Utf8, false))),
-                false,
-            ))),
-            false,
-        ),
+        Field::new("tags", DataType::List(tag_field()), false),
         Field::new("sig", DataType::Utf8, false),
         Field::new("d_tag", DataType::Utf8, true),
         Field::new("ingested_at", DataType::Int64, false),
     ]))
 }
 
-/// Construct a `ListArray<ListArray<String>>` from a `Vec<Vec<Vec<String>>>`.
-///
-/// We hand-build offsets rather than going through `ListBuilder<ListBuilder<…>>`
-/// because (a) the API is fiddly with three layers of nullability and (b) we
-/// know up front there are no nulls in the tag structure (every event has a
-/// `tags` array; every tag has at least its name element).
-fn build_tags_array(tags: &[Vec<Vec<String>>]) -> ListArray {
-    // Inner level: flat list of all tag *element* strings, with offsets that
-    // delimit each tag's slice.
-    let total_inner_strings: usize = tags
-        .iter()
-        .flat_map(|row| row.iter().map(Vec::len))
-        .sum();
-    let mut inner_string_builder = StringBuilder::with_capacity(total_inner_strings, 0);
-    let mut inner_offsets: Vec<i32> = Vec::with_capacity(
-        tags.iter().map(Vec::len).sum::<usize>().saturating_add(1),
-    );
-    let mut outer_offsets: Vec<i32> = Vec::with_capacity(tags.len().saturating_add(1));
-
-    inner_offsets.push(0);
-    outer_offsets.push(0);
-    let mut inner_count: i32 = 0;
-    let mut tag_count_total: i32 = 0;
-
-    for row in tags {
-        for tag in row {
-            for s in tag {
-                inner_string_builder.append_value(s);
-            }
-            inner_count = inner_count.saturating_add(i32::try_from(tag.len()).unwrap_or(i32::MAX));
-            inner_offsets.push(inner_count);
-        }
-        tag_count_total =
-            tag_count_total.saturating_add(i32::try_from(row.len()).unwrap_or(i32::MAX));
-        outer_offsets.push(tag_count_total);
-    }
-
-    let inner_string_array = inner_string_builder.finish();
-
-    let inner_field = Arc::new(Field::new("item", DataType::Utf8, false));
-    let inner_list = ListArray::new(
-        inner_field,
-        OffsetBuffer::new(inner_offsets.into()),
-        Arc::new(inner_string_array),
-        None,
-    );
-
-    let outer_field = Arc::new(Field::new(
-        "item",
-        DataType::List(Arc::new(Field::new("item", DataType::Utf8, false))),
-        false,
-    ));
-    ListArray::new(
-        outer_field,
-        OffsetBuffer::new(outer_offsets.into()),
-        Arc::new(inner_list),
-        None,
-    )
-}
-
-/// Sort a `RecordBatch` by `(pubkey ASC, created_at DESC)`. Stable sort keeps
-/// equal-key rows in arrival order.
+/// Sort a `RecordBatch` by `(pubkey ASC, created_at DESC)`. The sort is not
+/// stable: rows that tie on both keys come out in an order fixed by the input
+/// order, not necessarily arrival order.
 fn sort_batch(batch: &RecordBatch) -> Result<RecordBatch, ChunkSerializeError> {
     let pubkey = batch
         .column_by_name("pubkey")
@@ -1122,15 +1196,316 @@ mod tests {
         let b = ChunkBuilder::new();
         assert!(b.is_empty());
         assert_eq!(b.row_count(), 0);
-        assert_eq!(b.estimated_bytes(), 0);
+        assert_eq!(b.allocated_bytes(), 0, "an idle builder must hold no heap");
     }
 
     #[test]
-    fn estimated_bytes_grows_with_pushes() {
+    fn allocated_bytes_grows_with_pushes() {
         let mut b = ChunkBuilder::new();
-        let initial = b.estimated_bytes();
         b.push(&make_replaceable("hello", 1), 0);
-        assert!(b.estimated_bytes() > initial);
+        let one = b.allocated_bytes();
+        assert!(one > 0);
+        for i in 0..100 {
+            b.push(&make_replaceable(&format!("hello {i}"), 1), 0);
+        }
+        assert!(b.allocated_bytes() > one);
+    }
+
+    #[test]
+    fn an_empty_builder_serializes_to_a_valid_empty_chunk() {
+        let b = ChunkBuilder::new();
+        assert_eq!(b.to_record_batch().unwrap().num_rows(), 0);
+        assert!(decode_chunk(&b.serialize(9).unwrap()).is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Buffer layout and memory accounting
+    // ------------------------------------------------------------------
+
+    /// Bytes the buffers hold (their lengths, not their capacities).
+    fn used_bytes(b: &ChunkBuilder) -> usize {
+        fn column(c: &Utf8Column) -> usize {
+            c.offsets.len() * 4 + c.values.len()
+        }
+        column(&b.ids)
+            + column(&b.pubkeys)
+            + column(&b.contents)
+            + column(&b.tag_strings)
+            + column(&b.sigs)
+            + column(&b.d_tags)
+            + b.kinds.len() * 4
+            + b.created_at.len() * 8
+            + b.ingested_at.len() * 8
+            + b.tag_offsets.len() * 4
+            + b.event_tag_offsets.len() * 4
+            + b.d_tag_present.len()
+    }
+
+    /// `n` follow lists of `tags` distinct `["p", <64 hex>]` tags each, by one
+    /// author, with empty content.
+    fn follow_lists(n: usize, tags: usize) -> Vec<Event> {
+        let keys = Keys::generate();
+        (0..n)
+            .map(|i| {
+                let list = (0..tags)
+                    .map(|j| Tag::parse(["p", &format!("{:064x}", i * tags + j)]).unwrap())
+                    .collect();
+                signed_with(&keys, 3, "", list, 1_700_000_000 + i as u64)
+            })
+            .collect()
+    }
+
+    /// Every value is held once, with one offset per value plus a leading
+    /// zero in each offset buffer: nothing duplicated, nothing per allocation.
+    #[test]
+    fn the_layout_holds_each_value_exactly_once() {
+        const N: usize = 3;
+        const T: usize = 4;
+        let mut b = ChunkBuilder::new();
+        for (i, ev) in follow_lists(N, T).iter().enumerate() {
+            b.push(ev, i as u64);
+        }
+        let strings = 64 + 64 + 128; // id, pubkey and sig per event
+        let string_columns = 5; // id, pubkey, content, sig, d_tag
+        let expected = N * strings
+            + string_columns * 4 * (N + 1)
+            + N * T * 65 // "p" and 64 hex chars per tag
+            + 4 * (2 * N * T + 1) // an offset per tag string
+            + 4 * (N * T + 1) // an offset per tag
+            + 4 * (N + 1) // an offset per event's tags
+            + N * (4 + 8 + 8 + 1); // kind, created_at, ingested_at, d_tag present
+        assert_eq!(used_bytes(&b), expected);
+    }
+
+    /// The case that motivated the flat layout. A `["p", <hex>]` tag holds 77
+    /// bytes here (65 of strings, three 4-byte offsets) where one heap
+    /// allocation per value would take about 200. Growth slack comes on top: at
+    /// most a quarter on buffers past 1 MiB, at most double on smaller ones.
+    #[test]
+    fn follow_lists_cost_close_to_their_bytes() {
+        const LISTS: usize = 200;
+        const TAGS: usize = 620;
+        let events = follow_lists(LISTS, TAGS);
+        let mut b = ChunkBuilder::new();
+        for (i, ev) in events.iter().enumerate() {
+            b.push(ev, i as u64);
+        }
+        let used = used_bytes(&b);
+        let allocated = b.allocated_bytes();
+        assert!(
+            allocated >= used,
+            "capacity {allocated} below contents {used}"
+        );
+        let per_tag = allocated / (LISTS * TAGS);
+        assert!(
+            (77..110).contains(&per_tag),
+            "{per_tag} bytes per tag (allocated {allocated}, used {used})"
+        );
+
+        let mut expected: Vec<DecodedRow> = events
+            .iter()
+            .enumerate()
+            .map(|(i, e)| expected_row(e, i as u64))
+            .collect();
+        sort_rows(&mut expected);
+        let mut decoded = decode_chunk(&b.serialize(1).unwrap());
+        sort_rows(&mut decoded);
+        assert_eq!(decoded, expected);
+    }
+
+    /// One very large follow list round-trips, and costs what its bytes do.
+    #[test]
+    fn a_very_large_follow_list_round_trips() {
+        const TAGS: usize = 70_000;
+        let ev = &follow_lists(1, TAGS)[0];
+        let mut b = ChunkBuilder::new();
+        b.push(ev, 7);
+        let allocated = b.allocated_bytes();
+        assert!(allocated < TAGS * 110, "{allocated} bytes for {TAGS} tags");
+        assert_eq!(
+            decode_chunk(&b.serialize(1).unwrap()),
+            vec![expected_row(ev, 7)]
+        );
+    }
+
+    /// A tag whose only string is empty costs its offsets, 8 bytes, and that
+    /// cost is counted.
+    #[test]
+    fn tags_with_empty_strings_are_counted_and_round_trip() {
+        const TAGS: usize = 20_000;
+        let tags: Vec<Tag> = (0..TAGS).map(|_| Tag::parse([""]).unwrap()).collect();
+        let ev = signed(1, "", tags, 1_700_000_000);
+        let mut b = ChunkBuilder::new();
+        b.push(&ev, 1);
+        assert!(b.allocated_bytes() >= TAGS * 8);
+        assert_eq!(
+            decode_chunk(&b.serialize(9).unwrap()),
+            vec![expected_row(&ev, 1)]
+        );
+    }
+
+    /// Tag offsets must line up across event boundaries: events with no tags,
+    /// one-element tags, and empty strings, between tagged events.
+    #[test]
+    fn tag_lists_keep_their_shape_across_events() {
+        let shapes: Vec<Vec<Vec<&str>>> = vec![
+            vec![],
+            vec![
+                vec!["p", "a"],
+                vec!["e", "b", "wss://relay.example", "root"],
+            ],
+            vec![],
+            vec![vec!["-"]],
+            vec![vec!["t", ""], vec!["", ""], vec!["x"]],
+            vec![],
+            vec![vec!["alt", "🤙"]],
+        ];
+        let keys = Keys::generate();
+        let events: Vec<Event> = shapes
+            .iter()
+            .enumerate()
+            .map(|(i, shape)| {
+                let tags = shape
+                    .iter()
+                    .map(|t| Tag::parse(t.clone()).unwrap())
+                    .collect();
+                signed_with(&keys, 1, &format!("e{i}"), tags, 1_700_000_000 + i as u64)
+            })
+            .collect();
+        let mut b = ChunkBuilder::new();
+        for (i, ev) in events.iter().enumerate() {
+            b.push(ev, i as u64);
+        }
+
+        // Arrival order, straight from the buffers.
+        let batch = b.to_record_batch().unwrap();
+        let tags = batch
+            .column_by_name("tags")
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        for (i, shape) in shapes.iter().enumerate() {
+            assert_eq!(decode_tags_row(tags, i), *shape, "row {i}");
+        }
+
+        // And through a Parquet file.
+        let mut expected: Vec<DecodedRow> = events
+            .iter()
+            .enumerate()
+            .map(|(i, e)| expected_row(e, i as u64))
+            .collect();
+        sort_rows(&mut expected);
+        let mut decoded = decode_chunk(&b.serialize(9).unwrap());
+        sort_rows(&mut decoded);
+        assert_eq!(decoded, expected);
+    }
+
+    /// `d_tag` is `Tags::identifier()`: the first `d` tag's value, and only
+    /// when that tag has exactly two elements. Readers that pick the latest
+    /// version of an addressable event partition on it, so its edge cases
+    /// are pinned here.
+    #[test]
+    fn d_tag_is_the_first_d_tag_when_it_has_two_elements() {
+        let cases: Vec<(Vec<Tag>, Option<&str>)> = vec![
+            (vec![], None),
+            (vec![Tag::identifier("x")], Some("x")),
+            (vec![Tag::identifier("")], Some("")),
+            (vec![Tag::identifier("x"), Tag::identifier("y")], Some("x")),
+            (vec![Tag::parse(["d", "x", "y"]).unwrap()], None),
+            (vec![Tag::parse(["d"]).unwrap(), Tag::identifier("x")], None),
+            (vec![Tag::parse(["D", "x"]).unwrap()], None),
+        ];
+        let keys = Keys::generate();
+        let events: Vec<Event> = cases
+            .iter()
+            .enumerate()
+            .map(|(i, (tags, _))| {
+                signed_with(&keys, 30063, "", tags.clone(), 1_700_000_000 + i as u64)
+            })
+            .collect();
+        let mut b = ChunkBuilder::new();
+        for (i, ev) in events.iter().enumerate() {
+            b.push(ev, i as u64);
+        }
+        let batch = b.to_record_batch().unwrap();
+        let d_tag = col_str(&batch, "d_tag");
+        for (i, (_, want)) in cases.iter().enumerate() {
+            let got = (!d_tag.is_null(i)).then(|| d_tag.value(i));
+            assert_eq!(got, *want, "case {i}");
+            assert_eq!(got, events[i].tags.identifier(), "case {i} vs identifier()");
+        }
+    }
+
+    /// A failed upload retries from the same builder, so serializing must not
+    /// consume or change it.
+    #[test]
+    fn serialize_leaves_the_builder_intact_for_a_retry() {
+        let mut b = ChunkBuilder::new();
+        b.push(&make_replaceable("first", 1), 1);
+        let first = b.serialize(9).unwrap();
+        assert_eq!(b.serialize(9).unwrap(), first, "same rows, same bytes");
+        b.push(&make_addressable("second"), 2);
+        assert_eq!(decode_chunk(&b.serialize(9).unwrap()).len(), 2);
+    }
+
+    // ------------------------------------------------------------------
+    // Growth policy
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn small_buffers_double_and_large_ones_grow_by_a_quarter() {
+        const STEP: usize = 4096;
+        let mut v: Vec<u8> = Vec::new();
+        let mut capacities = vec![0];
+        while v.len() < 8 * GROWTH_DOUBLING_LIMIT {
+            grow_for(&mut v, STEP);
+            v.extend_from_slice(&[0; STEP]);
+            if v.capacity() != *capacities.last().unwrap() {
+                capacities.push(v.capacity());
+            }
+        }
+        for pair in capacities.windows(2) {
+            let (before, after) = (pair[0], pair[1]);
+            if before < GROWTH_DOUBLING_LIMIT {
+                assert_eq!(after, (2 * before).max(STEP), "{before} -> {after}");
+            } else {
+                assert_eq!(after, before + before / 4, "{before} -> {after}");
+            }
+        }
+        assert!(
+            v.capacity() <= v.len() + v.len() / 4 + STEP,
+            "{} bytes allocated for {}",
+            v.capacity(),
+            v.len()
+        );
+    }
+
+    #[test]
+    fn growth_is_never_short_of_a_large_append() {
+        let mut v: Vec<u8> = Vec::new();
+        grow_for(&mut v, 3 * GROWTH_DOUBLING_LIMIT);
+        assert_eq!(v.capacity(), 3 * GROWTH_DOUBLING_LIMIT);
+        v.resize(3 * GROWTH_DOUBLING_LIMIT, 0);
+        grow_for(&mut v, 2 * GROWTH_DOUBLING_LIMIT);
+        assert_eq!(
+            v.capacity(),
+            5 * GROWTH_DOUBLING_LIMIT,
+            "a quarter is not enough here"
+        );
+    }
+
+    #[test]
+    fn growth_starts_small() {
+        let mut v: Vec<i64> = Vec::new();
+        push_grown(&mut v, 1);
+        assert_eq!(v.capacity(), GROWTH_FIRST_ELEMENTS);
+    }
+
+    #[test]
+    #[should_panic(expected = "2 GiB offset range")]
+    fn an_offset_past_arrows_range_panics() {
+        arrow_offset(usize::try_from(i32::MAX).unwrap() + 1);
     }
 
     /// Regression: with parquet-rs's default bloom-filter NDV (1,000,000)

@@ -117,8 +117,8 @@ pub struct CheckpointConfig {
 pub struct RuntimeConfig {
     #[serde(default = "defaults::channel_capacity")]
     pub channel_capacity: usize,
-    /// Roll a chunk when the in-memory builder reaches this many *uncompressed*
-    /// bytes. The on-disk Parquet file is typically 3-5x smaller after zstd.
+    /// Roll a chunk when a writer's in-memory buffer has allocated this many
+    /// bytes of heap. The Parquet file is smaller after zstd.
     #[serde(default = "defaults::chunk_max_size_bytes")]
     pub chunk_max_size_bytes: usize,
     /// Roll a chunk when the in-memory builder reaches this many rows.

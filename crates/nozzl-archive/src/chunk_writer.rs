@@ -277,7 +277,14 @@ pub async fn run_writer(
     // Phase 1: replay any existing WAL into the in-memory builder, WITHOUT
     // appending those events back into the WAL — the WAL already contains
     // them. After replay, the writer enters normal operation.
-    let mut state = WriterState::new(slug);
+    let buffer_bytes = metrics.as_ref().map(|m| {
+        m.chunk_buffer_bytes.register_writer(
+            key.class.chunk_metric_label().unwrap_or("other"),
+            &key.kind.to_string(),
+            &slug,
+        )
+    });
+    let mut state = WriterState::new(slug, buffer_bytes);
 
     let replay_count = match wal::replay(&wal_file_path).await {
         Ok(items) => {
@@ -306,6 +313,7 @@ pub async fn run_writer(
     if replay_count > 0 {
         tracing::info!(?key, replay_count, "wal replay produced events");
     }
+    state.report_buffer_bytes();
 
     // Open the WAL for fresh appends. Existing content (the records we just
     // replayed) is preserved; we'll truncate it after the next successful
@@ -414,6 +422,7 @@ pub async fn run_writer(
                         }
                         state.last_ingested_at = ingested_at.max(state.last_ingested_at);
                         state.builder.push(&event, ingested_at);
+                        state.report_buffer_bytes();
                         // Start the buffer-age clock on the first push since
                         // the last flush. Subsequent pushes leave it intact.
                         if state.buffer_started_at.is_none() {
@@ -514,7 +523,7 @@ pub async fn run_writer(
 /// can attribute rolls to the right cause without grepping the source.
 #[derive(Copy, Clone, Debug)]
 enum RollReason {
-    /// `estimated_bytes >= chunk_max_size_bytes`
+    /// `allocated_bytes >= chunk_max_size_bytes`
     Size,
     /// `row_count >= chunk_max_rows`
     Rows,
@@ -573,16 +582,27 @@ struct WriterState {
     /// not part of [`WriterKey`]; held only to label the `chunks_published` /
     /// `chunks_last_published_timestamp_seconds` metrics.
     slug: String,
+    /// This writer's share of the `chunk_buffer_bytes` gauge; `None` when
+    /// metrics are off. Dropped with the state, which removes the share.
+    buffer_bytes: Option<nozzl_metrics::ChunkBufferHandle>,
 }
 
 impl WriterState {
-    fn new(slug: String) -> Self {
+    fn new(slug: String, buffer_bytes: Option<nozzl_metrics::ChunkBufferHandle>) -> Self {
         Self {
             builder: ChunkBuilder::new(),
             batch_ids: HashSet::new(),
             buffer_started_at: None,
             last_ingested_at: unix_now(),
             slug,
+            buffer_bytes,
+        }
+    }
+
+    /// Report the builder's current size to `chunk_buffer_bytes`.
+    fn report_buffer_bytes(&self) {
+        if let Some(handle) = &self.buffer_bytes {
+            handle.set(self.builder.allocated_bytes());
         }
     }
 }
@@ -590,7 +610,7 @@ impl WriterState {
 fn should_roll(builder: &ChunkBuilder, cfg: &ChunkWriterConfig) -> Option<RollReason> {
     if builder.row_count() >= cfg.chunk_max_rows {
         Some(RollReason::Rows)
-    } else if builder.estimated_bytes() >= cfg.chunk_max_size_bytes {
+    } else if builder.allocated_bytes() >= cfg.chunk_max_size_bytes {
         Some(RollReason::Size)
     } else {
         None
@@ -740,6 +760,7 @@ async fn flush_and_truncate_inner(
     state.builder = ChunkBuilder::new();
     state.batch_ids.clear();
     state.buffer_started_at = None;
+    state.report_buffer_bytes();
     if let Err(e) = wal_handle.truncate().await {
         tracing::error!(
             ?key,

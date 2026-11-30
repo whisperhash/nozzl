@@ -3,7 +3,7 @@
 //! per-(class, kind, shard) writer tasks internally).
 //!
 //! The chunked archive's `put_event` is a fast operation — append to WAL,
-//! push into Arrow buffer, return — so a single consumer task is sufficient
+//! push into the in-memory buffer, return — so a single consumer task is sufficient
 //! to keep up with the acquirer at any reasonable throughput. Heavy work
 //! (Parquet serialization, `object_store` PUTs, retries) lives inside the
 //! per-writer tasks owned by [`nozzl_archive::ChunkedArchive`].

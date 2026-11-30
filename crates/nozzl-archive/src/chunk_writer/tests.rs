@@ -610,9 +610,9 @@ async fn size_threshold_still_rolls_before_buffer_age() {
     let (tx, rx) = mpsc::channel(16);
     let task = tokio::spawn(run_writer(key, "profile-metadata".into(), cfg, wal_root, store, rx, None, test_permits()));
 
-    // Each event's estimated_bytes ≈ id+pubkey+sig+content ≈ 256 + content.
-    // ~1500-byte content per event ⇒ ~1800 bytes/event ⇒ 4096-byte
-    // threshold trips by the 3rd push.
+    // Each event allocates a little more than its ~1,800 bytes of data (1,500
+    // of content, plus id, pubkey and sig), so the 4,096-byte budget trips by
+    // the 2nd or 3rd push.
     let big = "x".repeat(1500);
     for i in 0..4 {
         tx.send(WriterMessage::Event {
@@ -642,6 +642,272 @@ async fn size_threshold_still_rolls_before_buffer_age() {
         "expected at least one size-driven mid-stream roll plus a shutdown flush, got {chunks}"
     );
     assert_eq!(reader::read_all_events(&chunks_root).unwrap().len(), 4);
+}
+
+/// `n` follow lists of `tags` distinct `["p", <64 hex>]` tags each.
+fn follow_lists(n: u64, tags: u64) -> Vec<Event> {
+    let keys = Keys::generate();
+    (0..n)
+        .map(|i| {
+            let list: Vec<Tag> = (0..tags)
+                .map(|j| Tag::parse(["p", &format!("{:064x}", i * tags + j)]).unwrap())
+                .collect();
+            EventBuilder::new(Kind::from_u16(3), "")
+                .tags(list)
+                .custom_created_at(Timestamp::from_secs(1_700_000_000 + i))
+                .sign_with_keys(&keys)
+                .unwrap()
+        })
+        .collect()
+}
+
+/// The size roll reads the buffer's allocated heap, not an estimate of its
+/// data: a writer rolls on exactly the event that brings
+/// `ChunkBuilder::allocated_bytes` to `chunk_max_size_bytes`.
+#[tokio::test]
+async fn size_roll_fires_on_allocated_bytes() {
+    const BUDGET: usize = 256 * 1024;
+    let events = follow_lists(40, 200);
+
+    // Rows a bare builder holds when it first reaches the budget. The events
+    // are all the same size, so every size-rolled chunk holds this many.
+    let mut probe = ChunkBuilder::new();
+    let mut rows_at_budget = 0;
+    for ev in &events {
+        probe.push(ev, 0);
+        rows_at_budget += 1;
+        if probe.allocated_bytes() >= BUDGET {
+            break;
+        }
+    }
+    assert!(
+        rows_at_budget < events.len() / 2,
+        "the budget must be reached early"
+    );
+
+    let (store, wal_root, chunks_root, _dir) = rig();
+    let cfg = ChunkWriterConfig {
+        chunk_max_size_bytes: BUDGET,
+        chunk_max_rows: usize::MAX,
+        chunk_max_buffer_seconds: 3600,
+        ..ChunkWriterConfig::default()
+    };
+    let key = WriterKey {
+        class: EventClass::Replaceable,
+        kind: 3,
+        shard: PubkeyShard::from_pubkey_hex("0").unwrap(),
+    };
+    let (tx, rx) = mpsc::channel(64);
+    let task = tokio::spawn(run_writer(
+        key,
+        "follow-lists".into(),
+        cfg,
+        wal_root,
+        store,
+        rx,
+        None,
+        test_permits(),
+    ));
+    for (i, ev) in events.iter().enumerate() {
+        tx.send(WriterMessage::Event {
+            event: Box::new(ev.clone()),
+            ingested_at: 1_700_000_000 + i as u64,
+        })
+        .await
+        .unwrap();
+    }
+    drop(tx);
+    timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut rows: Vec<usize> = walkdir(&chunks_root)
+        .into_iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("parquet"))
+        .map(|p| reader::read_chunk(&p).unwrap().len())
+        .collect();
+    rows.sort_unstable();
+    let size_rolled = events.len() / rows_at_budget;
+    assert_eq!(rows.iter().sum::<usize>(), events.len(), "chunks {rows:?}");
+    assert_eq!(
+        rows.iter().filter(|&&n| n == rows_at_budget).count(),
+        size_rolled,
+        "expected {size_rolled} size-rolled chunks of {rows_at_budget} rows, got {rows:?}"
+    );
+}
+
+/// The `chunk_buffer_bytes` series for `replaceable` kind-0 (profile-metadata),
+/// if there is one.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // small whole numbers
+fn profile_buffer_bytes(registry: &prometheus::Registry) -> Option<u64> {
+    registry
+        .gather()
+        .iter()
+        .filter(|mf| mf.name() == "chunk_buffer_bytes")
+        .flat_map(|mf| mf.get_metric().to_vec())
+        .find(|m| {
+            m.get_label()
+                .iter()
+                .map(prometheus::proto::LabelPair::value)
+                .eq(["replaceable", "0", "profile-metadata"])
+        })
+        .map(|m| m.get_gauge().value() as u64)
+}
+
+async fn wait_for_profile_buffer_bytes(registry: &prometheus::Registry, want: Option<u64>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while profile_buffer_bytes(registry) != want {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "chunk_buffer_bytes read {:?}, expected {want:?}",
+            profile_buffer_bytes(registry)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `chunk_buffer_bytes` follows one writer's buffer: a real 0 while it is
+/// empty, the builder's allocated bytes while events wait, 0 again once they
+/// are flushed, and no series at all once the writer has exited.
+#[tokio::test]
+async fn chunk_buffer_bytes_follows_the_buffer() {
+    let (store, wal_root, _chunks_root, _dir) = rig();
+    let cfg = ChunkWriterConfig {
+        chunk_max_buffer_seconds: 3600,
+        ..ChunkWriterConfig::default()
+    };
+    let key = WriterKey {
+        class: EventClass::Replaceable,
+        kind: 0,
+        shard: PubkeyShard::from_pubkey_hex("0").unwrap(),
+    };
+    let registry = prometheus::Registry::new();
+    let metrics = Arc::new(nozzl_metrics::Metrics::new(&registry).unwrap());
+    let (tx, rx) = mpsc::channel(16);
+    let task = tokio::spawn(run_writer(
+        key,
+        "profile-metadata".into(),
+        cfg,
+        wal_root,
+        store,
+        rx,
+        Some(metrics),
+        test_permits(),
+    ));
+    wait_for_profile_buffer_bytes(&registry, Some(0)).await;
+
+    let mut expected = ChunkBuilder::new();
+    for i in 0..3 {
+        let event = make_event(0, &format!("profile {i}"));
+        expected.push(&event, 1_700_000_000 + i);
+        tx.send(WriterMessage::Event {
+            event: Box::new(event),
+            ingested_at: 1_700_000_000 + i,
+        })
+        .await
+        .unwrap();
+    }
+    wait_for_profile_buffer_bytes(&registry, Some(expected.allocated_bytes() as u64)).await;
+
+    tx.send(WriterMessage::ForceFlush).await.unwrap();
+    wait_for_profile_buffer_bytes(&registry, Some(0)).await;
+
+    drop(tx);
+    timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        profile_buffer_bytes(&registry),
+        None,
+        "an exited writer must leave no series"
+    );
+}
+
+/// The figure after a WAL replay is the replayed buffer, and a failed flush
+/// keeps it: the rows stay in the builder until a later flush publishes them.
+#[tokio::test]
+async fn chunk_buffer_bytes_survives_a_failed_replay_flush() {
+    let dir = tempdir().unwrap();
+    let chunks_root = dir.path().to_path_buf();
+    let inner: Arc<dyn ObjectStore> =
+        Arc::new(LocalFileSystem::new_with_prefix(&chunks_root).unwrap());
+    let store: Arc<dyn ObjectStore> = Arc::new(FaultyStore::new(inner, 1));
+    let wal_root = dir.path().to_path_buf();
+    let cfg = ChunkWriterConfig {
+        chunk_max_buffer_seconds: 3600,
+        chunk_max_rows: usize::MAX,
+        chunk_max_size_bytes: usize::MAX,
+        ..ChunkWriterConfig::default()
+    };
+    let key = WriterKey {
+        class: EventClass::Replaceable,
+        kind: 0,
+        shard: PubkeyShard::from_pubkey_hex("0").unwrap(),
+    };
+
+    let wal_file = wal_path(&wal_root, key.class, key.kind, key.shard).unwrap();
+    tokio::fs::create_dir_all(wal_file.parent().unwrap())
+        .await
+        .unwrap();
+    let mut wal = Wal::open(&wal_file).await.unwrap();
+    let mut expected = ChunkBuilder::new();
+    for i in 0..5 {
+        let event = make_event(0, &format!("replayed {i}"));
+        wal.append(1_700_000_000 + i, &event).await.unwrap();
+        expected.push(&event, 1_700_000_000 + i);
+    }
+    drop(wal);
+
+    let registry = prometheus::Registry::new();
+    let metrics = Arc::new(nozzl_metrics::Metrics::new(&registry).unwrap());
+    let (tx, rx) = mpsc::channel(16);
+    let task = tokio::spawn(run_writer(
+        key,
+        "profile-metadata".into(),
+        cfg,
+        wal_root,
+        store,
+        rx,
+        Some(metrics.clone()),
+        test_permits(),
+    ));
+
+    // The replay flush's PUT is the one that fails, so the replayed rows stay.
+    let failed_replay_flushes = metrics.chunk_flush_failures.with_label_values(&[
+        "replaceable",
+        "0",
+        "profile-metadata",
+        "replay",
+    ]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while failed_replay_flushes.get() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the replay flush never failed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        count_chunks(&chunks_root),
+        0,
+        "the first PUT was made to fail"
+    );
+    assert_eq!(
+        profile_buffer_bytes(&registry),
+        Some(expected.allocated_bytes() as u64),
+        "a failed flush must keep the buffer's figure"
+    );
+
+    tx.send(WriterMessage::ForceFlush).await.unwrap();
+    wait_for_profile_buffer_bytes(&registry, Some(0)).await;
+    drop(tx);
+    timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reader::read_all_events(&chunks_root).unwrap().len(), 5);
 }
 
 // ------------------------------------------------------------------

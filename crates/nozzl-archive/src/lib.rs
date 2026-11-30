@@ -8,8 +8,8 @@
 //! - [`Archive`] is the write-only trait; [`ChunkedArchive`] is the default
 //!   implementation. It routes each event to a per-`(class, kind, shard)`
 //!   writer task that owns a local-disk WAL (the durability boundary — an
-//!   event is only acknowledged after fsync) plus an in-memory Arrow batch
-//!   builder, then publishes Parquet chunks on size/row/idle rolls.
+//!   event is only acknowledged after fsync) plus an in-memory columnar
+//!   buffer, then publishes Parquet chunks on size/row/idle rolls.
 //! - [`build_archive`] constructs a `ChunkedArchive` from a [`StorageConfig`].
 //! - [`event_path`] is a pure function deriving the archive path of an event.
 //!

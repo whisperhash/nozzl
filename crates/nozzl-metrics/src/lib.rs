@@ -45,6 +45,10 @@ use prometheus::{
     Opts, Registry,
 };
 
+mod chunk_buffer;
+
+pub use chunk_buffer::{ChunkBufferBytes, ChunkBufferHandle};
+
 /// Typed value of the `relay_connection_state` gauge. Encapsulates the
 /// `0/1/2` wire encoding so call sites pass an intent-revealing variant
 /// instead of a magic integer, and the encoding lives in exactly one place
@@ -251,6 +255,15 @@ pub struct Metrics {
     /// Labels: `class` (replaceable / addressable / regular), `kind`, `slug`,
     /// `shard` (single lowercase hex char, 0–f).
     pub wal_bytes: GaugeVec,
+    /// Heap allocated by the in-memory chunk buffers of each archived kind,
+    /// summed over the kind's writers: see [`ChunkBufferBytes`]. The sum is
+    /// re-derived every time the registry is gathered, not accumulated. Each
+    /// writer registers its share when it starts, so a kind's series appears
+    /// with its first running writer and reads a real `0` while the buffers
+    /// are empty; preallocating it from config would be a guess, not a
+    /// measurement. Labels: `class`, `kind`, `slug`, like
+    /// `storage_resident_bytes`, and deliberately no `shard`.
+    pub chunk_buffer_bytes: ChunkBufferBytes,
 
     /// Subscription-dispatch liveness probe outcomes per relay. `outcome` is
     /// `"alive"` (probe settled by EOSE / EVENT / CLOSED-for-probe before
@@ -513,6 +526,17 @@ impl Metrics {
             "Bytes currently occupied on local disk by each writer's `_wal` file, from the same periodic scan that drives `storage_resident_bytes` (re-derived each scan, not an accumulator). Local-disk and per-writer (the WAL is on disk even with an S3 archive backend). `0` right after a flush / while idle, `> 0` while events are buffered; a persistently large value is the decisive stalled-writer signal. Not preallocated: a series appears once the writer's WAL file first exists.",
             &["class", "kind", "slug", "shard"],
         )?;
+        let chunk_buffer_bytes =
+            ChunkBufferBytes::new().map_err(|source| MetricsError::Registration {
+                name: chunk_buffer::NAME,
+                source,
+            })?;
+        registry
+            .register(Box::new(chunk_buffer_bytes.clone()))
+            .map_err(|source| MetricsError::Registration {
+                name: chunk_buffer::NAME,
+                source,
+            })?;
 
         let probe_total = register_int_counter_vec(
             registry,
@@ -620,6 +644,7 @@ impl Metrics {
             storage_resident_bytes,
             storage_resident_files,
             wal_bytes,
+            chunk_buffer_bytes,
             probe_total,
             probe_alive_latency_seconds,
             probe_in_flight,
@@ -1105,6 +1130,11 @@ mod tests {
             .chunk_flush_failures
             .with_label_values(&["replaceable", "0", "s", "buffer_age"])
             .inc();
+        // Held until after the gather: dropping the handle removes the series.
+        let buffer = metrics
+            .chunk_buffer_bytes
+            .register_writer("replaceable", "0", "s");
+        buffer.set(1);
 
         let families = registry.gather();
         let names: Vec<&str> = families
@@ -1140,6 +1170,7 @@ mod tests {
             "backfill_partial_pages_total",
             "backfill_tie_stagnations_total",
             "chunk_flush_failures_total",
+            "chunk_buffer_bytes",
             "process_start_time_seconds",
             "build_info",
         ] {
@@ -1148,7 +1179,7 @@ mod tests {
                 "expected metric `{expected}` to be registered; got {names:?}",
             );
         }
-        assert_eq!(families.len(), 29, "exactly 29 metric families expected");
+        assert_eq!(families.len(), 30, "exactly 30 metric families expected");
     }
 
     #[test]

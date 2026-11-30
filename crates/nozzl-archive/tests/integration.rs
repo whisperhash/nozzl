@@ -2,7 +2,7 @@
 //!
 //! Verifies the writer task model end-to-end: events arrive via
 //! `Archive::put_event`, get demuxed to per-(class, kind, shard) writer tasks,
-//! buffered into Arrow batches, and serialized to Parquet chunks under the
+//! buffered in columnar form, and serialized to Parquet chunks under the
 //! `replaceable/`, `addressable/`, and `regular/` roots. Each test reads chunks
 //! back via `nozzl_archive::reader` to verify round-trip fidelity.
 

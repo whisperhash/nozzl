@@ -67,8 +67,8 @@ pub struct RuntimeConfig {
     /// archive consumer task.
     pub channel_capacity: usize,                    // default 1024
 
-    /// Roll a chunk file once its in-memory Arrow buffer reaches this many
-    /// uncompressed bytes. Default 64 MiB.
+    /// Roll a chunk file once its writer's in-memory buffer has allocated
+    /// this many bytes of heap. Default 64 MiB.
     pub chunk_max_size_bytes: usize,                // default 67_108_864
 
     /// Roll a chunk file once its row count hits this threshold.

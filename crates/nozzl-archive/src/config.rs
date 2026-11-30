@@ -43,9 +43,11 @@ pub struct S3Config {
 /// Chunk-roll thresholds and WAL policy for the chunked archive.
 ///
 /// Defaults match the storage plan:
-/// - `chunk_max_size_bytes`: 64 MiB upper bound on the in-memory builder.
-///   This is an estimate based on uncompressed string lengths; the on-disk
-///   Parquet chunk will typically be 3-5x smaller after zstd.
+/// - `chunk_max_size_bytes`: 64 MiB. A writer rolls a chunk once the heap its
+///   in-memory buffer allocates (`ChunkBuilder::allocated_bytes`) reaches it,
+///   so the buffer can pass it by the event that crossed it and one growth
+///   step, and by more while flushes keep failing. The Parquet chunk is
+///   smaller after zstd.
 /// - `chunk_max_rows`: 50,000 rows.
 /// - `chunk_max_buffer_seconds`: 3600 (1 h). Roll if the in-memory buffer has
 ///   been non-empty for this long — measured from the first push into the
