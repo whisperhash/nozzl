@@ -44,6 +44,12 @@ pub struct AcquirerConfig {
     /// Same lifecycle as `relay_only_kinds`: applied at spawn, on relay-add,
     /// and on reload through the per-relay effective-set diff.
     pub kind_only_relays: HashMap<u16, HashSet<RelayUrl>>,
+    /// Optional per-relay `limit` on the forward subscription: the relay
+    /// entry's `forward_limit`. A relay absent here gets a forward REQ with no
+    /// `limit`. Applied at spawn, on relay-add, and on reload: `diff` reports a
+    /// surviving relay whose limit changed, so its forward sub is re-issued
+    /// with the new limit.
+    pub relay_forward_limits: HashMap<RelayUrl, u32>,
     pub backfill_safety_margin: Duration,
     pub backfill_default_limit: u32,
     /// Number of consecutive zero-event backfill pages required before a
@@ -109,6 +115,13 @@ impl AcquirerConfig {
             })
             .collect()
     }
+
+    /// The `limit` this relay's forward subscription carries, if its config
+    /// sets one.
+    #[must_use]
+    pub fn forward_limit_for(&self, url: &RelayUrl) -> Option<u32> {
+        self.relay_forward_limits.get(url).copied()
+    }
 }
 
 /// Difference between a previous and a new [`AcquirerConfig`].
@@ -130,10 +143,10 @@ pub struct ActionPlan {
     pub new_kinds: Vec<u16>,
     /// `true` if the kind set changed at all (added or removed).
     pub kind_set_changed: bool,
-    /// Per-surviving-relay kind-set transitions, computed through
+    /// Per-surviving-relay forward-sub transitions, computed through
     /// [`AcquirerConfig::effective_kinds_for`] so both scoping directions are
-    /// already applied. Only relays whose effective set actually **changed**
-    /// appear here.
+    /// already applied. Only relays whose effective set or forward limit
+    /// actually **changed** appear here.
     ///
     /// This replaces "the global kind set changed, so re-issue on every relay"
     /// as the driver for `UpdateKinds`. That global flag answered a different
@@ -145,7 +158,8 @@ pub struct ActionPlan {
     pub relay_kind_updates: Vec<RelayKindUpdate>,
 }
 
-/// One surviving relay's effective-kind-set transition across a reload.
+/// One surviving relay's forward-sub transition across a reload: its effective
+/// kind set, its forward limit, or both changed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RelayKindUpdate {
     pub url: RelayUrl,
@@ -161,6 +175,9 @@ pub struct RelayKindUpdate {
     /// kind has no checkpoint, which makes the relay's forward-sub `min(since)`
     /// `None` -- an unbounded REQ across every kind on that relay.
     pub gained: Vec<u16>,
+    /// The relay's forward `limit` after the reload, `None` for no limit. A
+    /// change to it alone re-issues the forward sub, with `gained` empty.
+    pub forward_limit: Option<u32>,
 }
 
 impl AcquirerConfig {
@@ -207,7 +224,8 @@ impl AcquirerConfig {
             .filter_map(|url| {
                 let before = old.effective_kinds_for(url);
                 let after = new.effective_kinds_for(url);
-                if before == after {
+                let forward_limit = new.forward_limit_for(url);
+                if before == after && old.forward_limit_for(url) == forward_limit {
                     return None;
                 }
                 let had: HashSet<u16> = before.iter().copied().collect();
@@ -216,6 +234,7 @@ impl AcquirerConfig {
                     url: url.clone(),
                     effective: after,
                     gained,
+                    forward_limit,
                 })
             })
             .collect();
@@ -250,6 +269,7 @@ mod tests {
             kind_slugs,
             relay_only_kinds: HashMap::new(),
             kind_only_relays: HashMap::new(),
+            relay_forward_limits: HashMap::new(),
             backfill_safety_margin: Duration::from_secs(60),
             backfill_default_limit: 500,
             backfill_empty_pages_to_complete: 8,
@@ -356,6 +376,7 @@ mod tests {
             kind_slugs,
             relay_only_kinds: HashMap::new(),
             kind_only_relays: HashMap::new(),
+            relay_forward_limits: HashMap::new(),
             backfill_safety_margin: Duration::from_secs(60),
             backfill_default_limit: 500,
             backfill_empty_pages_to_complete: 8,
@@ -523,6 +544,82 @@ mod tests {
         let plan = AcquirerConfig::diff(&a, &b);
         assert_eq!(plan.relays_added, vec![relay("wss://new")]);
         assert!(plan.relay_kind_updates.is_empty());
+    }
+
+    #[test]
+    fn diff_forward_limit_change_alone_reissues_without_backfill() {
+        // A relay that starts refusing a REQ with no `limit` is fixed by giving
+        // it a forward limit. That must reach the running relay task, although
+        // its kind set is unchanged, and must backfill nothing.
+        let a = cfg(&["wss://other", "wss://strict"], &[0, 30063]);
+        let mut b = a.clone();
+        b.relay_forward_limits.insert(relay("wss://strict"), 99);
+        let plan = AcquirerConfig::diff(&a, &b);
+
+        assert_eq!(plan.relay_kind_updates.len(), 1, "only the edited relay");
+        let u = &plan.relay_kind_updates[0];
+        assert_eq!(u.url, relay("wss://strict"));
+        assert_eq!(u.forward_limit, Some(99));
+        assert_eq!(u.effective, vec![0, 30063], "the kind set is unchanged");
+        assert!(u.gained.is_empty(), "a limit change backfills nothing");
+        assert!(!plan.kind_set_changed);
+    }
+
+    #[test]
+    fn diff_forward_limit_removed_reissues_with_no_limit() {
+        let mut a = cfg(&["wss://strict"], &[0]);
+        a.relay_forward_limits.insert(relay("wss://strict"), 99);
+        let b = cfg(&["wss://strict"], &[0]);
+        let plan = AcquirerConfig::diff(&a, &b);
+        assert_eq!(plan.relay_kind_updates.len(), 1);
+        assert_eq!(plan.relay_kind_updates[0].forward_limit, None);
+        assert!(plan.relay_kind_updates[0].gained.is_empty());
+    }
+
+    #[test]
+    fn diff_unchanged_forward_limit_touches_no_relay() {
+        let mut a = cfg(&["wss://strict"], &[0]);
+        a.relay_forward_limits.insert(relay("wss://strict"), 99);
+        let plan = AcquirerConfig::diff(&a, &a.clone());
+        assert!(plan.relay_kind_updates.is_empty());
+    }
+
+    #[test]
+    fn diff_kind_and_forward_limit_change_is_one_update() {
+        // Both changes on one relay make ONE update, so the relay task
+        // re-issues its forward sub once, with the new kinds and the new limit.
+        let a = cfg(&["wss://strict"], &[0]);
+        let mut b = cfg(&["wss://strict"], &[0, 30063]);
+        b.relay_forward_limits.insert(relay("wss://strict"), 99);
+        let plan = AcquirerConfig::diff(&a, &b);
+        assert_eq!(plan.relay_kind_updates.len(), 1);
+        let u = &plan.relay_kind_updates[0];
+        assert_eq!(u.forward_limit, Some(99));
+        assert_eq!(u.gained, vec![30063]);
+    }
+
+    #[test]
+    fn diff_kind_change_keeps_the_relays_forward_limit() {
+        // An update sent for a kind change must carry the relay's limit as it
+        // stands, or the re-issued forward sub goes out without it and a relay
+        // that requires one refuses it again.
+        let mut a = cfg(&["wss://strict"], &[0]);
+        a.relay_forward_limits.insert(relay("wss://strict"), 99);
+        let mut b = cfg(&["wss://strict"], &[0, 30063]);
+        b.relay_forward_limits.insert(relay("wss://strict"), 99);
+        let plan = AcquirerConfig::diff(&a, &b);
+        assert_eq!(plan.relay_kind_updates.len(), 1);
+        let u = &plan.relay_kind_updates[0];
+        assert_eq!(u.forward_limit, Some(99), "the unchanged limit rides along");
+        assert_eq!(u.gained, vec![30063]);
+    }
+
+    #[test]
+    fn forward_limit_for_reads_the_relays_entry() {
+        let mut c = cfg(&["wss://a", "wss://strict"], &[0]);
+        c.relay_forward_limits.insert(relay("wss://strict"), 99);
+        assert_eq!(c.forward_limit_for(&relay("wss://strict")), Some(99));
+        assert_eq!(c.forward_limit_for(&relay("wss://a")), None);
     }
 
     #[test]

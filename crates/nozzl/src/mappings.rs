@@ -65,11 +65,16 @@ pub fn acquirer_config_from(cfg: &Config) -> Result<AcquirerConfig> {
     let mut relays = Vec::with_capacity(cfg.relays.len());
     let mut relay_only_kinds: std::collections::HashMap<RelayUrl, Vec<u16>> =
         std::collections::HashMap::new();
+    let mut relay_forward_limits: std::collections::HashMap<RelayUrl, u32> =
+        std::collections::HashMap::new();
     for entry in &cfg.relays {
         let url = RelayUrl::parse(&entry.url)
             .with_context(|| format!("relay URL {:?}", entry.url))?;
         if let Some(only) = &entry.only_kinds {
             relay_only_kinds.insert(url.clone(), only.clone());
+        }
+        if let Some(limit) = entry.forward_limit {
+            relay_forward_limits.insert(url.clone(), limit);
         }
         relays.push(url);
     }
@@ -105,6 +110,7 @@ pub fn acquirer_config_from(cfg: &Config) -> Result<AcquirerConfig> {
         kind_slugs,
         relay_only_kinds,
         kind_only_relays,
+        relay_forward_limits,
         backfill_safety_margin: Duration::from_secs(cfg.acquirer.backfill_safety_margin_seconds),
         backfill_default_limit: cfg.acquirer.backfill_default_limit,
         backfill_empty_pages_to_complete: cfg.acquirer.backfill_empty_pages_to_complete,
@@ -159,10 +165,12 @@ mod tests {
                 RelayEntry {
                     url: "wss://relay.damus.io".into(),
                     only_kinds: None,
+                    forward_limit: None,
                 },
                 RelayEntry {
                     url: "wss://nos.lol".into(),
                     only_kinds: None,
+                    forward_limit: None,
                 },
             ],
             kinds: vec![
@@ -268,6 +276,7 @@ mod tests {
         cfg.relays.push(RelayEntry {
             url: "not a url".into(),
             only_kinds: None,
+            forward_limit: None,
         });
         assert!(acquirer_config_from(&cfg).is_err());
     }
@@ -287,6 +296,19 @@ mod tests {
         // The raw map only contains entries for relays with a restriction.
         assert!(!a.relay_only_kinds.contains_key(&damus));
         assert_eq!(a.relay_only_kinds.get(&nos), Some(&vec![30063]));
+    }
+
+    #[test]
+    fn acquirer_relay_forward_limit_propagated() {
+        let mut cfg = base_cfg();
+        cfg.relays[1].forward_limit = Some(99);
+        let a = acquirer_config_from(&cfg).unwrap();
+        let damus = RelayUrl::parse("wss://relay.damus.io").unwrap();
+        let nos = RelayUrl::parse("wss://nos.lol").unwrap();
+        assert_eq!(a.forward_limit_for(&nos), Some(99));
+        // A relay without one gets a forward REQ with no limit, and no entry.
+        assert_eq!(a.forward_limit_for(&damus), None);
+        assert!(!a.relay_forward_limits.contains_key(&damus));
     }
 
     #[test]

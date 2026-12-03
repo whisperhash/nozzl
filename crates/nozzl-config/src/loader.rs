@@ -1006,4 +1006,39 @@ kinds_path = "{}"
             other => panic!("expected Validation, got {other:?}"),
         }
     }
+
+    #[test]
+    fn accepts_relay_with_forward_limit() {
+        let dir = TempDir::new().unwrap();
+        let nozzl = write_valid(&dir);
+        fs::write(
+            dir.path().join("relays.toml"),
+            "[[relay]]\nurl = \"wss://relay.damus.io\"\n\
+             [[relay]]\nurl = \"wss://relay.zapstore.dev\"\nforward_limit = 99\n",
+        )
+        .unwrap();
+        let cfg = load(&nozzl).expect("a positive forward_limit is valid");
+        assert_eq!(cfg.relays[0].forward_limit, None);
+        assert_eq!(cfg.relays[1].forward_limit, Some(99));
+    }
+
+    #[test]
+    fn rejects_zero_forward_limit() {
+        // `limit: 0` asks for no stored events, so a forward sub with it would
+        // replay nothing after a reconnect.
+        let dir = TempDir::new().unwrap();
+        let nozzl = write_valid(&dir);
+        fs::write(
+            dir.path().join("relays.toml"),
+            "[[relay]]\nurl = \"wss://relay.zapstore.dev\"\nforward_limit = 0\n",
+        )
+        .unwrap();
+        let err = load(&nozzl).unwrap_err();
+        match err {
+            ConfigError::Validation(msg) => {
+                assert!(msg.contains("forward_limit = 0"), "got {msg}");
+            }
+            other => panic!("expected Validation, got {other:?}"),
+        }
+    }
 }

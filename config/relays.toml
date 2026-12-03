@@ -10,6 +10,12 @@
 # (kinds.toml) narrows this further: a relay is asked for a kind only when both
 # admit it. Scoping a relay to the kinds it serves keeps unrelated kinds from
 # dragging its forward subscription's `since` back.
+#
+# `forward_limit` (optional) puts a `limit` on the relay's forward subscription;
+# absent, the forward REQ carries none. A relay that refuses that REQ without a
+# `limit` needs one. Each time the subscription opens, the relay then replays at
+# most that many stored events, the newest, so an outage in which more are
+# published leaves a gap only a walk recovers.
 
 [[relay]]
 url = "wss://relay.damus.io"
@@ -21,10 +27,13 @@ url = "wss://nos.lol"
 url = "wss://relay.primal.net"
 
 # Zapstore's relay: its app-distribution kinds, the zap receipts against them
-# and the curator's deletions.
+# and the curator's deletions. Since 2026-12-01 it refuses the forward REQ,
+# `{kinds, since}`, as "filters are too vague"; with a limit below 100 it is
+# accepted.
 [[relay]]
 url = "wss://relay.zapstore.dev"
 only_kinds = [5, 3063, 9735, 30063, 30267, 32267]
+forward_limit = 99
 
 # The GRASP reference server (ngit-grasp). It keeps only the events connected
 # to the repositories it hosts.

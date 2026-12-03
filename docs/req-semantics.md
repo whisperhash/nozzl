@@ -163,18 +163,19 @@ Because `limit` selects the **newest** matches in the filter's time range, pagin
 
 Per `(relay, kind-set)` we run exactly two flows, defined in [docs/design.md §5.D6](design.md):
 
-1. A **forward subscription** — long-lived, opens once per (re)connect, no `until`, no `limit`, only `kinds` plus a computed `since`. Tails real-time events forward.
+1. A **forward subscription** — long-lived, opens once per (re)connect, no `until`, only `kinds` plus a computed `since`, and no `limit` unless the relay's config sets `forward_limit` (for a relay that refuses this REQ without one). Tails real-time events forward.
 2. **Onboarding backfill** — a sequence of time-bounded paginated REQs walking history backward. Each page has `kinds + since=0 + until + limit`. Pages terminate on EOSE; we then open the next page.
 
 All filter construction lives in [crates/nozzl-acquirer/src/filter.rs](../crates/nozzl-acquirer/src/filter.rs); subscription opening lives in [crates/nozzl-acquirer/src/relay_task.rs](../crates/nozzl-acquirer/src/relay_task.rs). Both flows go through `rust-nostr`'s `RelayPool::subscribe_with_id_to`, which serializes the `Filter` to the JSON-array `REQ` you'd see in DevTools — fields we leave unset on the `Filter` are simply omitted from the JSON object.
 
 ### 1. Forward subscription
 
-[forward_filter](../crates/nozzl-acquirer/src/filter.rs#L41-L44) builds:
+[forward_filter](../crates/nozzl-acquirer/src/filter.rs#L48-L57) builds:
 
 ```rust
 Filter::new().kinds(...).since(Timestamp::from_secs(since))   // when since is Some
 Filter::new().kinds(...)                                       // when since is None
+// ...and either one with .limit(n) when the relay's config sets forward_limit = n
 ```
 
 Opened from [open_all_forward_subs](../crates/nozzl-acquirer/src/relay_task.rs#L455-L516). `sub_id` is the constant `"forward"` when there's a single kind-group (the normal case), otherwise `"forward-<idx>"` for each group after a kind-list auto-split.
@@ -186,7 +187,7 @@ Opened from [open_all_forward_subs](../crates/nozzl-acquirer/src/relay_task.rs#L
 - Subtract `acquirer.backfill_safety_margin` (default 60 s, saturating at 0).
 - **If any kind in the group has no checkpoint at all, set `since=None`** — meaning we omit the field entirely so the relay sends what it has from its retention horizon up to EOSE (bounded by its `max_limit`), then tails. This is a deliberate design choice in [docs/design.md:328](design.md): "A kind without an observed since … keeps its forward filter unrestricted, so the same multi-kind REQ that needs since=T for one kind doesn't accidentally clip a sparser kind."
 
-On-the-wire — three concrete shapes:
+On-the-wire — four concrete shapes:
 
 ```jsonc
 // Fresh relay, no checkpoints yet (since omitted entirely):
@@ -198,13 +199,17 @@ On-the-wire — three concrete shapes:
 // Post auto-split, two groups:
 ["REQ", "forward-0", {"kinds":[0,3,10002],            "since": <T0-60>}]
 ["REQ", "forward-1", {"kinds":[30023,30063,30267,32267],"since": <T1-60>}]
+
+// A relay whose config sets forward_limit = 99:
+["REQ", "forward", {"kinds":[30063,30267,32267], "since": <T-60>, "limit": 99}]
 ```
 
 Semantics resulting from those parameters:
 
 - No `until` → relay sends stored matches between `since` and "now", then keeps the sub open to forward newly-arriving matches indefinitely.
 - No `limit` → relay applies its own `max_limit` to the *stored* portion. Since real systems run with `since` set close to "now" after the first run, the stored portion is typically small and we don't hit the cap. **On a fresh relay-add with `since=None`, however, the omitted `limit` means the relay caps stored history at its `max_limit`** — backfill is what makes us robust to that, not the forward sub.
-- The sub lives until config reload changes the kind list, the connection drops (the pool reopens on reconnect), or the silence-watchdog re-issues it (see §5.D6 stuck-REQ recovery).
+- With `forward_limit = n` -> the relay replays at most `n` stored events, the newest by `created_at`, across all the group's kinds. When more than `n` were published since `since` (during an outage, say), the older ones are not fetched by this sub, and the loss is silent: the checkpoint moves on past them.
+- The sub lives until a config reload changes the kind list or the relay's `forward_limit`, the connection drops (the pool reopens on reconnect), or the silence-watchdog re-issues it (see §5.D6 stuck-REQ recovery).
 
 ### 2. Backfill page
 
@@ -267,7 +272,7 @@ Steady state, one relay, no splits, all kinds completed-backfill:
 ... EVENT (real-time tail, indefinitely) ...
 ```
 
-That's it — one open subscription, no `until`, no `limit`, indefinite lifetime. Backfill REQs only exist while at least one kind on that relay is `Pending` or `InProgress`; they paginate quickly and tear themselves down.
+That's it — one open subscription, no `until`, no `limit` (unless the relay's `forward_limit` sets one), indefinite lifetime. Backfill REQs only exist while at least one kind on that relay is `Pending` or `InProgress`; they paginate quickly and tear themselves down.
 
 Worth flagging for accuracy: the section "Default: one big multi-kind filter per relay" in [docs/design.md:266](design.md) says "The forward subscription for the same relay stays at 1 kind per REQ" — that contradicts the rest of the doc and the code (which always opens forward subs per kind-group, exactly like backfill). Looks like a typo for "stays as a multi-kind REQ" or similar; the actual behavior in [open_all_forward_subs](../crates/nozzl-acquirer/src/relay_task.rs#L459-L514) iterates `self.kind_groups` identically to backfill.
 

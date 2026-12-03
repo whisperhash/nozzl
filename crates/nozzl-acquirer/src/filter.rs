@@ -1,7 +1,8 @@
 //! REQ filter construction.
 //!
 //! Helpers for the two distinct filter shapes the acquirer issues:
-//!  - **forward** filters: `kinds + since`, no `until`, no `limit`.
+//!  - **forward** filters: `kinds + since`, no `until`, and a `limit` only
+//!    where the relay's config sets `forward_limit`.
 //!  - **backfill** page filters: `kinds + since=0 + until + limit`. The
 //!    `since=0` is set explicitly because some relays (notably
 //!    `relay.zapstore.dev`, which runs zapstore's own server on top of
@@ -38,10 +39,21 @@ pub fn since_with_safety_margin(
 ///
 /// `since` is the `since_with_safety_margin` output; pass `None` to omit the
 /// `since` field entirely (i.e. let the relay send everything until EOSE).
+///
+/// `limit` is the relay's `forward_limit`. `None` omits the field, so the relay
+/// replays every stored event since `since`, up to its own cap, before it goes
+/// live. A relay that refuses this REQ without a `limit` needs one:
+/// `relay.zapstore.dev` has refused `{kinds, since}` since 2026-12-01.
 #[must_use]
-pub fn forward_filter(kinds: &[u16], since: Option<i64>) -> Filter {
-    let f = Filter::new().kinds(kinds.iter().copied().map(Kind::from_u16));
-    apply_since(f, since)
+pub fn forward_filter(kinds: &[u16], since: Option<i64>, limit: Option<u32>) -> Filter {
+    let f = apply_since(
+        Filter::new().kinds(kinds.iter().copied().map(Kind::from_u16)),
+        since,
+    );
+    match limit {
+        Some(n) => f.limit(usize::try_from(n).unwrap_or(usize::MAX)),
+        None => f,
+    }
 }
 
 /// Build a single-page backfill [`Filter`].
@@ -160,7 +172,7 @@ mod tests {
 
     #[test]
     fn forward_filter_sets_kinds_and_since() {
-        let f = forward_filter(&[0, 3, 10002], Some(123_456));
+        let f = forward_filter(&[0, 3, 10002], Some(123_456), None);
         let kinds = f.kinds.as_ref().expect("kinds set");
         assert_eq!(kinds.len(), 3);
         assert!(kinds.contains(&Kind::from_u16(0)));
@@ -173,8 +185,23 @@ mod tests {
 
     #[test]
     fn forward_filter_omits_since_when_none() {
-        let f = forward_filter(&[0], None);
+        let f = forward_filter(&[0], None, None);
         assert!(f.since.is_none());
+    }
+
+    #[test]
+    fn forward_filter_sets_limit_only_when_configured() {
+        // A relay's `forward_limit` reaches the REQ as `limit`; without one the
+        // filter carries none, as it always did.
+        let f = forward_filter(&[30063], Some(123_456), Some(99));
+        assert_eq!(f.limit, Some(99));
+        assert_eq!(f.since, Some(Timestamp::from_secs(123_456)));
+        assert!(f.until.is_none(), "a forward filter never sets until");
+        let f = forward_filter(&[30063], None, Some(99));
+        assert_eq!(f.limit, Some(99));
+        assert!(f.since.is_none());
+        let f = forward_filter(&[30063], Some(123_456), None);
+        assert!(f.limit.is_none());
     }
 
     #[test]

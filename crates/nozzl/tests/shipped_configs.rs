@@ -372,6 +372,33 @@ fn zapstore_relay_carries_exactly_the_zapstore_kinds() {
     );
 }
 
+/// relay.zapstore.dev has refused the forward REQ `{kinds, since}` since
+/// 2026-12-01 ("filters are too vague"), while the same REQ with a `limit` below
+/// 100 is accepted. Without a `forward_limit` there, nozzl's forward
+/// subscription is refused at every kind, and the relay yields nothing live.
+#[test]
+fn zapstore_forward_sub_carries_a_limit_below_100() {
+    let (cfg, acq) = shipped();
+    let url = "wss://relay.zapstore.dev";
+    let entry = cfg
+        .relays
+        .iter()
+        .find(|r| r.url == url)
+        .unwrap_or_else(|| panic!("{url} must be configured"));
+    let limit = entry
+        .forward_limit
+        .unwrap_or_else(|| panic!("{url} must keep a forward_limit"));
+    assert!(
+        (1..100).contains(&limit),
+        "{url}'s forward_limit must be 1-99 to be accepted, got {limit}"
+    );
+    assert_eq!(
+        acq.forward_limit_for(&RelayUrl::parse(url).expect("valid url")),
+        Some(limit),
+        "the mapping must hand {url}'s forward_limit to the acquirer"
+    );
+}
+
 /// A scoped relay never names a kind whose `only_relays` leaves it out. The two
 /// compose as an intersection, so such an entry is dead: the relay is not asked
 /// for the kind, and the line reads as if it were. It is the easy mistake with a

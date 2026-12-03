@@ -43,6 +43,10 @@ pub struct AcquirerConfig {
     /// at `apply_config` for newly-added relays); restart-required for
     /// existing relays — the binary surfaces a "requires restart" warning.
     pub relay_only_kinds: HashMap<RelayUrl, Vec<u16>>,
+    /// Optional per-relay `limit` on the forward subscription: the relay
+    /// entry's `forward_limit`. A relay without an entry gets a forward REQ
+    /// with no `limit`. A change on reload re-issues that relay's forward sub.
+    pub relay_forward_limits: HashMap<RelayUrl, u32>,
     pub backfill_safety_margin: Duration,
     pub backfill_default_limit: u32,
     /// Consecutive zero-event backfill pages required before declaring a

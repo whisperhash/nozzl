@@ -39,7 +39,7 @@ built on the `pippellia-btc/rely` framework.
 | nos.lol | strfry 1.1.0 (1.1.3 on 2026-10-09) | 500 | **20** | advertised but **negentropy disabled at runtime** (NIP-77 (negentropy) no longer listed on 2026-10-09); COUNT ok, exact on 2026-10-09; not reached from the VPN exit on 2026-10-19 (handshake timeout), so its `ids` handling is untested |
 | relay.damus.io | strfry 1.1.0-1 (1.1.0-158 on 2026-10-09) | 500 | 200 (was 300 in Feb) | **no negentropy** by 2026-10-14 (NIP-77 (negentropy) gone from its NIP-11 (relay information), and a NEG-OPEN gets `NOTICE ERROR: bad msg: negentropy disabled`; it was honored when this table was first written); COUNT ok, and it honours `ids` up to 2,047 per filter (2026-10-19) - but **REQ pages can come back partial** (2026-10-09, see [Git-on-Nostr relays](#git-on-nostr-relays-probed-2026-10-09)), and a **per-IP read budget of about 1 MB a minute** (CLOSED `read bandwidth budget exhausted`, seen on dev since 2026-09-13; see [damus's read budget](#damuss-per-ip-read-budget-seen-since-2026-09-13)) |
 | relay.primal.net | strfry **1.0.3** (version string `no-git-commits` on 2026-10-09, 1.1.3 on 2026-10-19) | 500 | **20** | negentropy disabled at runtime (NIP-77 (negentropy) no longer listed on 2026-10-09); **no COUNT in 1.0.3; COUNT answered and EXACT on 2026-10-09** (NIP-45 (event counts) listed), and it honours `ids` (2026-10-19) |
-| relay.zapstore.dev | `zapstore/server` (Go) | ~1000 (observed live; `.env.example` default is 200) | n/a | no negentropy session and no COUNT (CLOSED `NIP-45 COUNT is not supported`, 2026-10-19); enforces `VagueFilters(3)` |
+| relay.zapstore.dev | `zapstore/server` (Go) | ~1000 (observed live; `.env.example` default is 200) | n/a | no negentropy session and no COUNT (CLOSED `NIP-45 COUNT is not supported`, 2026-10-19); enforces `VagueFilters(3)`, and since 2026-12-01 refuses `{kinds}`, `{kinds, since}` and `{kinds, until}` with no `limit` (a limit below 100, or both `since` and `until`, makes them acceptable) |
 | relay.plebeian.market | khatru on `fiatjaf.com/nostr` (Go), custom `market-relay` | 500 (silent clamp) | none | no negentropy; **COUNT EXACT for totals, but it ignores `ids`** (one id alone counted 5,068,604, 2026-10-19) |
 | nostr.mom | strfry 1.1.0 (1.1.3 on 2026-10-10) | 500 | 50 | COUNT ok, exact on 2026-10-10; not reached from the VPN exit on 2026-10-19 (handshake timeout) |
 | relay.conduit.market | `congee` v2026.09.29.1 on 2026-10-19 (github.com/michmich112/congee); khatru on `fiatjaf.com/nostr` (Go) when first probed | **100, silent, NOT advertised**, measured on khatru on 2026-08-20 and not re-measured on congee | 20 on 2026-10-19 (none advertised on khatru) | NIP-77 (negentropy) answered on a small window; **no COUNT** on 2026-10-19 (`NOTICE invalid message`; it was exact on khatru) |
@@ -273,7 +273,8 @@ workstation with the VPN on.
   second) at the clamp's size, now counted. On relay.nostr.net itself that second holds 283
   events (297 was its count over the union of relays on 2026-10-09), so a backfill there reads
   100 of them and steps past the other 183, counted as one tie stagnation.
-  `RelayEntry` has only `url` and `only_kinds`, so the page size cannot be changed per relay.
+  `RelayEntry` sets no backfill page size (its `forward_limit` applies to the forward
+  subscription alone), so the page size cannot be changed per relay.
 - **Ditto relays serve 500-event pages.** relay.ditto.pub (`ditto-relay-rs` 0.1.0) and
   relay.dreamith.to (`ditto-relay` 0.1.0, gitlab.com/soapbox-pub): NIP-11 (relay information) `max_limit` 1000,
   `default_limit` 100 (a REQ with no `limit` gets 100), `max_subscriptions` 20,
@@ -547,10 +548,23 @@ them reached.
 
 ### zapstore relay (source: `zapstore/relay` `pkg/relay/relay.go`, `pkg/rate/*`)
 
+- **Since a restart on 2026-12-01, an ABSENT `limit` earns nothing.** The deployed relay
+  answers `{kinds, since}`, `{kinds, until}` and `{kinds}` with `CLOSED: filters are too vague`,
+  while `{kinds, limit:99}`, `{kinds, since, limit:99}`, `{kinds, since, until}` and
+  `{kinds, limit:0}` are accepted and `{kinds, since, limit:100}` is refused (probed
+  2026-12-03). Every answer fits the scoring below with one change: no `limit` now scores 0
+  instead of 2, while an explicit `limit` of 1-99 still scores 2. The public `main` branch of
+  `zapstore/relay` (last pushed 2026-11-18) still gives the +2, and the relay's NIP-11 reports
+  no version, so the change is in a build not published. nozzl's forward subscription,
+  `kinds + since` with no `limit`, was refused at every kind and floored from then on. The
+  relay's `forward_limit = 99` in `config/relays.toml` makes it `{kinds, since, limit:99}`,
+  which scores 4. The backfill pages, `{kinds, since:0, until, limit:500}`, score 3 and are
+  still accepted: a single kind and a multi-kind group each got a full 500-event page (probed
+  2026-12-03). The bullets below describe the relay before that change.
 - **`VagueFilters(3)` — enforced cleanly and consistently; it is the subtle trap behind #25 (Single-kind backfill onboarding permanently abandons against filter-specificity relays).** The relay (NIP-11 `software: github.com/zapstore/server`) rejects (`CLOSED: filters are too vague`) any REQ filter scoring < 3 specificity; the live behavior matches `specificity()` in `zapstore/relay` `pkg/relay/relay.go` **exactly** (re-verified live 2026-07-04, not black-box-guessed). Scoring: `ids`+10, `search`+3, `authors`+2, `tags`+2, `kinds`+1, `since`+1, `until`+1, and the **`limit` term: `limit:0` +5, else `limit<100` +2, else (≥100) +0**.
   - **The trap: an ABSENT `limit` scores +2 (counted as `limit<100`); an explicit `limit:500` scores +0.** So `{kinds}` with no limit = **3 → passes**, but `{kinds, since:0, limit:500}` = **2 → rejected**. Live probe 2026-07-04 fits `specificity()<3` on the nose: `{kinds:[3063]}`→1000 ev, `{kinds:[3063],limit:500}`→rejected, `{kinds:[3063],since:1,limit:500}`→rejected, `{}`/`{limit:3}`→rejected, `{authors}`/`{#t}`/`{#h}`/`{since,until}`→accepted.
   - **This is #25 (Single-kind backfill onboarding permanently abandons against filter-specificity relays).** nozzl's first backfill page for a *freshly-onboarded* kind is `{kinds, since:0, limit:500}` (no `until`) = score 2 -> rejected -> a **singleton** onboarding silently abandons (multi-kind onboarding self-heals via the split-retry that adds `until` -> score 3). An earlier single-kind onboarding's note that the relay "rejects bare `kinds`" was actually this - nozzl's `limit:500` page, not a bare `nak` probe. **Fixed:** `start_backfill_for_kinds` now seeds the fresh-onboarding first page's `until = now` (score 3), so singleton onboarding is accepted; verified live against the relay (see [crates/nozzl-acquirer/src/relay_task.rs](../crates/nozzl-acquirer/src/relay_task.rs) + the `singleton_onboarding_completes_against_filter_specificity_relay` test).
-  - **For a `nak --paginate` walk:** it passes **no** `limit`, so its wire filters `{kinds}` / `{kinds,until}` score 3–4 → **it walks zapstore fine**. (If you ever pass `-l`, keep it **< 100** — e.g. `-l 99` — because a `limit ≥ 100` *removes* the +2 and can drop you below the floor. And note `nak` omits `since:0` from the wire entirely — verified v0.18.5 — so `-s 0` adds no specificity; it only sets nak's client-side paginate floor.)
+  - **For a `nak --paginate` walk:** it passes **no** `limit`, so its wire filters `{kinds}` / `{kinds,until}` scored 3-4 and walked zapstore fine until 2026-12-01; since then they are refused, so pass `-l 99`. (If you ever pass `-l`, keep it **< 100** — e.g. `-l 99` — because a `limit ≥ 100` *removes* the +2 and can drop you below the floor. And note `nak` omits `since:0` from the wire entirely — verified v0.18.5 — so `-s 0` adds no specificity; it only sets nak's client-side paginate floor.)
 - **Per-IP token bucket** (`pippellia-btc/rate`): 100 initial / 300 max / +100 per minute. A REQ costs **1**, or **5 if it carries >10 filters**. Overflow → **hard `client.Disconnect()`** (`"rate-limited: slow down chief"`) — a dropped socket, not a soft NOTICE. **Blossom asset fetches draw the same bucket.** Budget well under 100 cheap REQ/min; keep ≤10 filters/REQ.
 - **`ResponseLimit`**: a silent per-REQ cap → enumerate by `until`-cursor walk. The `.env.example` default is 200, but the deployed relay returned **~1000 events/REQ** when probed live 2026-07-04 (single REQs for `{kinds:[3063]}` and a wide `{since,until}` both capped at exactly 1000). Don't assume a specific number — paginate by `until` regardless.
 

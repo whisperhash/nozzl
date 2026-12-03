@@ -460,14 +460,18 @@ struct PendingProbe {
 /// Commands sent to a relay-task.
 #[derive(Debug)]
 pub(crate) enum RelayCommand {
-    /// Replace the kind set, re-issuing the forward sub. If `backfill_kinds`
-    /// is non-empty, kick off a scoped backfill REQ for those kinds against
-    /// this relay. `kind_slugs` is the new full slug map; the relay task
-    /// adopts it atomically so subsequent envelopes carry up-to-date slugs.
+    /// Replace the kind set and the forward limit, re-issuing the forward sub.
+    /// If `backfill_kinds` is non-empty, kick off a scoped backfill REQ for
+    /// those kinds against this relay. `kind_slugs` is the new full slug map;
+    /// the relay task adopts it atomically so subsequent envelopes carry
+    /// up-to-date slugs. `forward_limit` is the relay's limit after the reload,
+    /// sent whether or not it changed, so one command re-issues the forward
+    /// sub once when the kinds, the limit or both changed.
     UpdateKinds {
         kinds: Vec<u16>,
         backfill_kinds: Vec<u16>,
         kind_slugs: HashMap<u16, String>,
+        forward_limit: Option<u32>,
     },
     /// Shutdown gracefully.
     Shutdown,
@@ -490,6 +494,7 @@ pub(crate) fn spawn(
     forward_silence_threshold: Duration,
     probe_timeout: Duration,
     probe_min_interval: Duration,
+    forward_limit: Option<u32>,
     notifications: mpsc::Receiver<RelayPoolNotification>,
     initial_backfill_kinds: Vec<u16>,
 ) -> (mpsc::Sender<RelayCommand>, tokio::task::JoinHandle<()>) {
@@ -500,6 +505,7 @@ pub(crate) fn spawn(
         kind_slugs: initial_kind_slugs,
         kind_groups: Vec::new(),
         floored_kinds: BTreeSet::new(),
+        forward_limit,
         forward_subs: HashMap::new(),
         active_backfills: HashMap::new(),
         backfill_run_stats: HashMap::new(),
@@ -701,6 +707,9 @@ struct RelayTask {
     /// `UpdateKinds` cleared it, so a relay whose only kind was floored stayed
     /// connected and silent until a config change.
     floored_kinds: BTreeSet<u16>,
+    /// The `limit` every forward REQ on this relay carries: the relay entry's
+    /// `forward_limit`, `None` for no limit. Replaced by `UpdateKinds`.
+    forward_limit: Option<u32>,
     forward_subs: HashMap<String, ForwardSub>,
     active_backfills: HashMap<String, BackfillSub>,
     /// Per-run completeness accounting, keyed by [`backfill_run_key`] (the
@@ -862,12 +871,13 @@ impl RelayTask {
                         self.set_status_metric(RelayConnState::Disconnected);
                         return;
                     }
-                    RelayCommand::UpdateKinds { kinds, backfill_kinds, kind_slugs } => {
+                    RelayCommand::UpdateKinds { kinds, backfill_kinds, kind_slugs, forward_limit } => {
                         tracing::info!(
                             relay = %self.url,
                             new_kinds = ?kinds,
                             backfill_kinds = ?backfill_kinds,
-                            "relay task: kinds updated, re-issuing forward sub",
+                            forward_limit = ?forward_limit,
+                            "relay task: kinds or forward limit updated, re-issuing forward sub",
                         );
                         // Cancel any in-flight dispatch-liveness probe. Without
                         // this, the probe's eventual settlement would tear down
@@ -888,6 +898,10 @@ impl RelayTask {
                         }
                         self.kinds = kinds;
                         self.kind_slugs = kind_slugs;
+                        self.forward_limit = forward_limit;
+                        // A floored kind is retried at once with the new shape,
+                        // not after the floor back-off: a new limit can be what
+                        // makes the relay accept it.
                         self.floored_kinds.clear();
                         self.floor_retry_at = None;
                         self.close_all_forward_subs().await;
@@ -1128,13 +1142,14 @@ impl RelayTask {
                 }
             }
             let since = since_with_safety_margin(min_since, self.safety_margin_seconds);
-            let filter = forward_filter(group, since);
+            let filter = forward_filter(group, since, self.forward_limit);
 
             tracing::info!(
                 relay = %self.url,
                 sub_id = %sub_id,
                 kinds = ?group,
                 since = ?since,
+                limit = ?self.forward_limit,
                 "REQ open: forward subscription",
             );
 

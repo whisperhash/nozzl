@@ -107,6 +107,7 @@ async fn happy_path_preloaded_events_arrive_on_sink() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -190,6 +191,7 @@ async fn handshake_carries_the_user_agent_a_relay_may_require() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -240,6 +242,7 @@ async fn regular_kind_events_arrive_on_sink() {
         kind_slugs: slugs(&[9735]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -287,6 +290,7 @@ async fn defensive_drop_for_kind_not_configured() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -327,6 +331,7 @@ async fn onboarding_backfill_paginates_until_complete() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         // Use a smaller per-page limit so we exercise multiple pages.
         backfill_default_limit: 500,
@@ -394,6 +399,7 @@ async fn solo_backfill_metrics_show_clean_walk() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -525,6 +531,7 @@ async fn backfill_closes_each_page_sub_before_opening_the_next() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         // Small per-page limit so 1500 events span many pages.
         backfill_default_limit: 50,
@@ -657,6 +664,7 @@ async fn backfill_completion_closes_final_page_and_keeps_forward() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -735,6 +743,7 @@ async fn reconnect_after_complete_backfill_does_not_reflood_pages() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -834,6 +843,7 @@ async fn reconnect_resumes_after_disconnect_all() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -929,6 +939,7 @@ async fn notice_driven_split_halves_kind_groups() {
         kind_slugs: slugs(&[0, 3, 10002, 30023]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1026,6 +1037,7 @@ async fn hot_reload_kind_addition_triggers_scoped_backfill() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1106,6 +1118,7 @@ async fn hot_reload_relay_addition_spawns_backfill() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1193,6 +1206,7 @@ async fn backfill_rejection_triggers_split_into_smaller_kind_groups() {
         kind_slugs: slugs(&[0, 30023]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1257,6 +1271,7 @@ async fn backfill_rejection_at_single_kind_floor_abandons_kind() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1361,6 +1376,7 @@ async fn singleton_onboarding_completes_against_filter_specificity_relay() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1442,6 +1458,7 @@ async fn zapstore_live_singleton_onboarding_is_not_abandoned() {
         kind_slugs: slugs(&[3063]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1501,6 +1518,7 @@ async fn live_onboard_to_complete(
         kind_slugs: slugs(&[kind]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         // Production default is 8; 4 is plenty for these low-tie kinds and
@@ -1628,6 +1646,7 @@ async fn onboarding_seed_until_now_does_not_drop_future_dated_events() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -1725,6 +1744,7 @@ async fn backfill_pagination_advances_when_forward_sub_dedupes_events_first() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50,
         backfill_empty_pages_to_complete: 2,
@@ -1818,6 +1838,7 @@ async fn backfill_does_not_terminate_on_near_full_pages() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50,
         backfill_empty_pages_to_complete: 2,
@@ -1919,6 +1940,7 @@ async fn backfill_empty_pages_to_complete_is_honored() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50,
         backfill_empty_pages_to_complete: threshold,
@@ -2001,6 +2023,7 @@ async fn restart_with_complete_checkpoint_does_not_re_backfill() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2084,6 +2107,7 @@ async fn concurrency_pressure_notice_does_not_split_forward_subs() {
         kind_slugs: slugs(&[0, 3, 10002, 30023]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2185,6 +2209,7 @@ async fn concurrency_pressure_notice_throttles_backfill_page_rate() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50,
         backfill_empty_pages_to_complete: 2,
@@ -2332,6 +2357,7 @@ async fn large_tag_event_passes_through_when_limits_are_disabled() {
         kind_slugs: slugs(&[10000]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2395,6 +2421,7 @@ async fn watchdog_does_not_fire_when_forward_events_are_lru_deduped_from_peers()
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2503,6 +2530,7 @@ async fn kind_only_relays_pins_kind_to_listed_relay_only() {
         kind_slugs: slugs(&[0, 30402]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays,
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2594,6 +2622,7 @@ async fn hot_reload_added_kind_with_only_relays_skips_excluded_relay() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2613,6 +2642,7 @@ async fn hot_reload_added_kind_with_only_relays_skips_excluded_relay() {
         kinds: vec![0, 30402],
         kind_slugs: slugs(&[0, 30402]),
         kind_only_relays,
+        relay_forward_limits: HashMap::new(),
         ..base_cfg
     };
     acquirer.apply_config(updated).await;
@@ -2684,6 +2714,7 @@ async fn relay_only_kinds_restricts_forward_sub_to_listed_kinds() {
         // But this relay is restricted to 30023 only.
         relay_only_kinds,
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2756,6 +2787,7 @@ async fn relay_without_only_kinds_gets_full_kind_set() {
         // No restriction for this relay → both kinds should be subscribed.
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2821,6 +2853,7 @@ async fn relay_with_empty_effective_kinds_opens_no_forward_sub() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds,
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -2874,6 +2907,7 @@ fn probe_test_cfg(relays: Vec<RelayUrl>, kinds: Vec<u16>) -> AcquirerConfig {
         kind_slugs,
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -4964,6 +4998,7 @@ async fn forward_sub_since_not_poisoned_by_complete_zero_events_kind() {
         kind_slugs: slugs(&[0, 30023]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(safety_margin_secs),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -5039,6 +5074,7 @@ async fn forward_sub_since_not_poisoned_when_all_kinds_complete_zero_events() {
         kind_slugs: slugs(&[0, 30023]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -5176,6 +5212,7 @@ async fn backfill_captures_all_events_at_boundary_timestamp() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         // 50 == BACKFILL_MIN_LIMIT so clamping is a no-op; page 1 fills
         // exactly (45 above + 5 boundary = 50) leaving 5 boundary events
@@ -5299,6 +5336,7 @@ async fn backfill_captures_boundary_ties_when_the_relay_clamps_below_the_limit()
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         // Twice the relay's clamp: every page it serves is short.
         backfill_default_limit: 100,
@@ -5409,6 +5447,7 @@ async fn backfill_captures_boundary_ties_when_the_pool_drops_an_event_from_a_pag
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50, // == BACKFILL_MIN_LIMIT; clamping is a no-op
         backfill_empty_pages_to_complete: 2,
@@ -5512,6 +5551,7 @@ async fn backfill_resumed_on_a_held_second_captures_its_ties() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 100,
         backfill_empty_pages_to_complete: 2,
@@ -5587,6 +5627,7 @@ async fn backfill_counts_a_shed_second_on_a_relay_that_clamps_below_the_limit() 
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 100,
         backfill_empty_pages_to_complete: 2,
@@ -5667,6 +5708,7 @@ async fn backfill_completes_at_created_at_zero_floor() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50,
         backfill_empty_pages_to_complete: 2,
@@ -5763,6 +5805,7 @@ async fn backfill_stagnation_guard_prevents_infinite_loop() {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 50, // == BACKFILL_MIN_LIMIT; clamping is a no-op
         backfill_empty_pages_to_complete: 2,
@@ -6589,6 +6632,7 @@ fn cfg_one_relay_kind0(relay: &RelayUrl, probe_min_interval: Duration) -> Acquir
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -6837,6 +6881,7 @@ fn cfg_probing(relays: &[&RelayUrl]) -> AcquirerConfig {
         kind_slugs: slugs(&[0]),
         relay_only_kinds: HashMap::new(),
         kind_only_relays: HashMap::new(),
+        relay_forward_limits: HashMap::new(),
         backfill_safety_margin: Duration::from_secs(60),
         backfill_default_limit: 500,
         backfill_empty_pages_to_complete: 2,
@@ -7170,6 +7215,357 @@ async fn a_floored_kind_accepted_on_retry_leaves_one_sub_per_group() {
     assert_eq!(k0.len(), 1, "kind-0 forward subs open: {k0:?}");
     assert_eq!(k3.len(), 1, "kind-3 forward subs open: {k3:?}");
     assert_eq!(forward_sub_closed(&metrics, &url, "floor"), 1);
+
+    acquirer.shutdown().await;
+    relay.shutdown().await;
+}
+
+// -------------------------------------------------------------------------
+// A relay's `forward_limit`. Since 2026-12-01 relay.zapstore.dev has refused
+// the forward REQ `{kinds, since}` as "filters are too vague", so the forward
+// sub was refused at every kind, floored, and retried every few hours, all
+// refused. The same REQ with an explicit `limit` below 100 is accepted.
+// -------------------------------------------------------------------------
+
+/// The filter-specificity rule relay.zapstore.dev has applied since
+/// 2026-12-01, as measured from outside: a REQ is refused when any filter
+/// scores below 3. `ids` earn 10, `search` 3, `authors` and tags 2 each,
+/// `kinds`, `since` and `until` 1 each; an explicit `limit` of 1-99 earns 2
+/// and `limit: 0` earns 5, while no `limit`, or 100 and above, earns nothing.
+fn refuse_like_zapstore_since_2026_12_01(filters: &[nostr::Filter]) -> Option<String> {
+    let score = |f: &nostr::Filter| -> u32 {
+        let mut points = 0;
+        if f.ids.is_some() {
+            points += 10;
+        }
+        if f.search.is_some() {
+            points += 3;
+        }
+        if f.authors.is_some() {
+            points += 2;
+        }
+        if !f.generic_tags.is_empty() {
+            points += 2;
+        }
+        if f.kinds.is_some() {
+            points += 1;
+        }
+        if f.since.is_some() {
+            points += 1;
+        }
+        if f.until.is_some() {
+            points += 1;
+        }
+        match f.limit {
+            Some(0) => points += 5,
+            Some(n) if n < 100 => points += 2,
+            _ => {}
+        }
+        points
+    };
+    filters
+        .iter()
+        .any(|f| score(f) < 3)
+        .then(|| "filters are too vague".to_string())
+}
+
+fn forward_floor_rejections(metrics: &Metrics, relay: &RelayUrl) -> u64 {
+    metrics
+        .events_rejected
+        .with_label_values(&[relay.as_str(), "0", "test-k0", "kind-rejected-at-floor"])
+        .get()
+}
+
+/// The `limit` of the forward sub open on `relay`, `None` when no forward sub
+/// is open, `Some(None)` when it carries no `limit`.
+fn open_forward_limit(relay: &nozzl_test_relay::TestRelayHandle) -> Option<Option<usize>> {
+    relay
+        .open_subscriptions()
+        .into_iter()
+        .find(|s| s.sub_id == "forward")
+        .map(|s| s.filters.first().and_then(|f| f.limit))
+}
+
+async fn wait_for_open_forward_limit(
+    relay: &nozzl_test_relay::TestRelayHandle,
+    deadline: Duration,
+) -> Option<Option<usize>> {
+    timeout(deadline, async {
+        loop {
+            if let Some(limit) = open_forward_limit(relay) {
+                return limit;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_requiring_a_limit_floors_a_forward_sub_without_one() {
+    // The control: the rule the other tests rely on really refuses nozzl's
+    // forward REQ when no `forward_limit` is configured, so the kind is floored
+    // and no forward sub stays open, while the backfill pages, which carry
+    // `since`, `until` and `limit`, are still accepted.
+    let relay = TestRelay::builder()
+        .reject_req_if(refuse_like_zapstore_since_2026_12_01)
+        .start()
+        .await;
+    let (ckpt, metrics, tx, _rx, _dir) = setup().await;
+    let url = RelayUrl::parse(relay.url().as_str()).unwrap();
+    let acquirer = Acquirer::spawn(
+        cfg_one_relay_kind0(&url, Duration::from_secs(60)),
+        tx,
+        Arc::clone(&ckpt),
+        Arc::clone(&metrics),
+    );
+
+    let floored = timeout(Duration::from_secs(10), async {
+        while forward_floor_rejections(&metrics, &url) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        floored.is_ok(),
+        "a forward REQ with no limit was not refused"
+    );
+    assert_eq!(
+        open_forward_limit(&relay),
+        None,
+        "no forward sub may stay open"
+    );
+    let completed = timeout(Duration::from_secs(10), async {
+        while !matches!(ckpt.backfill_state(&url, 0).await, BackfillState::Complete) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        completed.is_ok(),
+        "the backfill pages must still be accepted"
+    );
+
+    acquirer.shutdown().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forward_limit_opens_the_forward_sub_on_a_relay_that_requires_a_limit() {
+    let relay = TestRelay::builder()
+        .reject_req_if(refuse_like_zapstore_since_2026_12_01)
+        .start()
+        .await;
+    let (ckpt, metrics, tx, mut rx, _dir) = setup().await;
+    let url = RelayUrl::parse(relay.url().as_str()).unwrap();
+    let mut cfg = cfg_one_relay_kind0(&url, Duration::from_secs(60));
+    cfg.relay_forward_limits.insert(url.clone(), 99);
+    let acquirer = Acquirer::spawn(cfg, tx, ckpt, Arc::clone(&metrics));
+
+    assert_eq!(
+        wait_for_open_forward_limit(&relay, Duration::from_secs(10)).await,
+        Some(Some(99)),
+        "the forward sub must open, carrying the relay's forward_limit"
+    );
+    // Live delivery: `limit` bounds the stored events only.
+    let e = make_event(&Keys::generate(), 0, "live", unix_now());
+    relay.publish(e.clone()).await;
+    let got = drain_events(&mut rx, 1, Duration::from_secs(5)).await;
+    assert!(
+        got.iter().any(|env| env.event.id == e.id),
+        "an event published live never reached the sink"
+    );
+    assert_eq!(forward_floor_rejections(&metrics, &url), 0);
+    assert_eq!(forward_sub_closed(&metrics, &url, "floor"), 0);
+
+    acquirer.shutdown().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forward_limit_replays_at_most_that_many_stored_events() {
+    // The cost of the limit: a forward sub replays at most `forward_limit` of
+    // the stored events, the newest. Here the backfill is already Complete, so
+    // only the forward sub fetches, and the relay holds 5 events newer than the
+    // checkpoint; with a limit of 2, only the 2 newest arrive.
+    let keys = Keys::generate();
+    let base = unix_now() - 600;
+    let events: Vec<Event> = (0u64..5)
+        .map(|i| make_event(&keys, 0, &format!("e{i}"), base + i * 10))
+        .collect();
+    let relay = TestRelay::builder()
+        .preload_events(events.clone())
+        .start()
+        .await;
+    let (ckpt, metrics, tx, mut rx, _dir) = setup().await;
+    let url = RelayUrl::parse(relay.url().as_str()).unwrap();
+    // A checkpoint older than every stored event, with the backfill Complete.
+    let seed = make_event(&keys, 0, "seed", base - 3_600);
+    ckpt.observe(&url, 0, i64::try_from(base).unwrap() - 3_600, &seed.id)
+        .await;
+    ckpt.record_backfill(&url, 0, BackfillState::Complete).await;
+    let mut cfg = cfg_one_relay_kind0(&url, Duration::from_secs(60));
+    cfg.relay_forward_limits.insert(url.clone(), 2);
+    let acquirer = Acquirer::spawn(cfg, tx, ckpt, Arc::clone(&metrics));
+
+    let got = drain_events(&mut rx, 5, Duration::from_secs(3)).await;
+    let ids: HashSet<_> = got.iter().map(|env| env.event.id).collect();
+    let newest: HashSet<_> = events[3..].iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids, newest,
+        "the forward sub must replay the 2 newest stored events"
+    );
+
+    acquirer.shutdown().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hot_reload_forward_limit_reopens_a_floored_forward_sub_at_once() {
+    // The fix applied to a running nozzl: the relay is floored when a config
+    // reload adds its `forward_limit`. The forward sub must open with the new
+    // limit straight away, not after the floor retry (60 s here, up to hours
+    // with the default back-off).
+    let relay = TestRelay::builder()
+        .reject_req_if(refuse_like_zapstore_since_2026_12_01)
+        .start()
+        .await;
+    let (ckpt, metrics, tx, mut rx, _dir) = setup().await;
+    let url = RelayUrl::parse(relay.url().as_str()).unwrap();
+    let cfg = cfg_one_relay_kind0(&url, Duration::from_secs(60));
+    let acquirer = Acquirer::spawn(cfg.clone(), tx, ckpt, Arc::clone(&metrics));
+
+    let floored = timeout(Duration::from_secs(10), async {
+        while forward_floor_rejections(&metrics, &url) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(floored.is_ok(), "the forward sub was never floored");
+
+    let mut reloaded = cfg;
+    reloaded.relay_forward_limits.insert(url.clone(), 99);
+    acquirer.apply_config(reloaded).await;
+    assert_eq!(
+        wait_for_open_forward_limit(&relay, Duration::from_secs(5)).await,
+        Some(Some(99)),
+        "the reload must re-open the floored forward sub at once, with the new limit"
+    );
+    let e = make_event(&Keys::generate(), 0, "after the reload", unix_now());
+    relay.publish(e.clone()).await;
+    let got = drain_events(&mut rx, 1, Duration::from_secs(5)).await;
+    assert!(
+        got.iter().any(|env| env.event.id == e.id),
+        "an event published after the reload never reached the sink"
+    );
+    assert_eq!(
+        forward_floor_rejections(&metrics, &url),
+        1,
+        "no further floor"
+    );
+
+    acquirer.shutdown().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hot_reload_added_relay_starts_with_its_forward_limit() {
+    // A relay added by a reload is spawned by the relay-add path, not sent an
+    // `UpdateKinds`, so that path must hand it its limit too.
+    let plain = TestRelay::builder().start().await;
+    let strict = TestRelay::builder()
+        .reject_req_if(refuse_like_zapstore_since_2026_12_01)
+        .start()
+        .await;
+    let (ckpt, metrics, tx, _rx, _dir) = setup().await;
+    let plain_url = RelayUrl::parse(plain.url().as_str()).unwrap();
+    let strict_url = RelayUrl::parse(strict.url().as_str()).unwrap();
+    let cfg = cfg_one_relay_kind0(&plain_url, Duration::from_secs(60));
+    let acquirer = Acquirer::spawn(cfg.clone(), tx, ckpt, Arc::clone(&metrics));
+
+    let mut reloaded = cfg;
+    reloaded.relays.push(strict_url.clone());
+    reloaded.relay_forward_limits.insert(strict_url.clone(), 99);
+    acquirer.apply_config(reloaded).await;
+    assert_eq!(
+        wait_for_open_forward_limit(&strict, Duration::from_secs(10)).await,
+        Some(Some(99)),
+        "the added relay's forward sub must carry its forward_limit"
+    );
+    assert_eq!(forward_floor_rejections(&metrics, &strict_url), 0);
+
+    acquirer.shutdown().await;
+    plain.shutdown().await;
+    strict.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hot_reload_removing_forward_limit_reissues_without_it() {
+    // The other direction: a reload that drops a relay's `forward_limit` must
+    // re-issue its forward sub with no `limit`, not keep the old one.
+    let relay = TestRelay::builder().start().await;
+    let (ckpt, metrics, tx, _rx, _dir) = setup().await;
+    let url = RelayUrl::parse(relay.url().as_str()).unwrap();
+    let mut cfg = cfg_one_relay_kind0(&url, Duration::from_secs(60));
+    cfg.relay_forward_limits.insert(url.clone(), 99);
+    let acquirer = Acquirer::spawn(cfg.clone(), tx, ckpt, Arc::clone(&metrics));
+    assert_eq!(
+        wait_for_open_forward_limit(&relay, Duration::from_secs(10)).await,
+        Some(Some(99))
+    );
+
+    let mut reloaded = cfg;
+    reloaded.relay_forward_limits.clear();
+    acquirer.apply_config(reloaded).await;
+    let cleared = timeout(Duration::from_secs(5), async {
+        while open_forward_limit(&relay) != Some(None) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        cleared.is_ok(),
+        "the reload must re-open the forward sub with no limit, got {:?}",
+        open_forward_limit(&relay)
+    );
+
+    acquirer.shutdown().await;
+    relay.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnect_resends_the_forward_limit() {
+    // After a dropped connection the pool re-sends the subscriptions it holds.
+    // The forward sub must come back with its `limit`, or a relay that requires
+    // one refuses it after every reconnect.
+    let relay = TestRelay::builder().start().await;
+    let (ckpt, metrics, tx, _rx, _dir) = setup().await;
+    let url = RelayUrl::parse(relay.url().as_str()).unwrap();
+    let mut cfg = cfg_one_relay_kind0(&url, Duration::from_secs(60));
+    cfg.relay_forward_limits.insert(url.clone(), 99);
+    let acquirer = Acquirer::spawn(cfg, tx, ckpt, Arc::clone(&metrics));
+    assert_eq!(
+        wait_for_open_forward_limit(&relay, Duration::from_secs(10)).await,
+        Some(Some(99))
+    );
+
+    relay.disconnect_all().await;
+    let cleared = timeout(Duration::from_secs(5), async {
+        while !relay.open_subscriptions().is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        cleared.is_ok(),
+        "the old subscription did not clear after the disconnect"
+    );
+    assert_eq!(
+        wait_for_open_forward_limit(&relay, Duration::from_secs(30)).await,
+        Some(Some(99)),
+        "the forward sub must come back after the reconnect with its limit"
+    );
 
     acquirer.shutdown().await;
     relay.shutdown().await;

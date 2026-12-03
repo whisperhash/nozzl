@@ -289,7 +289,7 @@ The relay-task halves the kind list and re-issues:
 
 Both halves complete independently. The forward subscription for the same relay stays at 1 kind per REQ until its kind groups are recomputed: on a config change or a floor retry, not on a plain reconnect (the library replays the subscriptions it holds).
 
-> **`relay.zapstore.dev` — a *specificity* floor, not a breadth one.** zapstore's `VagueFilters(3)` scores each filter (`kinds`+1, `since`+1, `until`+1, …) and rejects `< 3` regardless of kind count. Our backfill shape `{kinds, since:0, until, limit}` scores 3 → accepted, so a *well-formed* multi-kind page does **not** trip the split there. The one shape that historically did was the **fresh-onboarding first page**, which omitted `until` (score 2) and — onboarded alone — was abandoned at the single-kind floor, #25 (Single-kind backfill onboarding permanently abandons against filter-specificity relays). Fixed by seeding the first page's `until = now` (score 3); the split above remains the fallback for genuinely breadth-based rejections.
+> **`relay.zapstore.dev` — a *specificity* floor, not a breadth one.** zapstore's `VagueFilters(3)` scores each filter (`kinds`+1, `since`+1, `until`+1, …) and rejects `< 3` regardless of kind count. Our backfill shape `{kinds, since:0, until, limit}` scores 3 → accepted, so a *well-formed* multi-kind page does **not** trip the split there. The one shape that historically did was the **fresh-onboarding first page**, which omitted `until` (score 2) and — onboarded alone — was abandoned at the single-kind floor, #25 (Single-kind backfill onboarding permanently abandons against filter-specificity relays). Fixed by seeding the first page's `until = now` (score 3); the split above remains the fallback for genuinely breadth-based rejections. Since 2026-12-01 the deployed relay also scores an absent `limit` 0 rather than 2, so the forward subscription's `{kinds, since}` scores 2 and is refused at every kind; the relay's `forward_limit` makes it `{kinds, since, limit:99}`, which scores 4.
 
 ##### Forward subs the relay CLOSEs
 
@@ -494,11 +494,26 @@ url = "wss://relay.primal.net"
 [[relay]]
 url = "wss://relay.zapstore.dev"
 only_kinds = [30063, 30267, 32267]
+# Optional `limit` on this relay's forward subscription; see below.
+forward_limit = 99
 ```
 
 `only_kinds` validation: each entry must be a kind that exists in
 `kinds.toml` (otherwise validation fails at load), no duplicates, and the
 list must be non-empty (use field absence to mean "all configured kinds").
+
+`forward_limit` (optional) puts a `limit` on the relay's forward
+subscription; absent, the forward REQ carries none. A relay that refuses that
+REQ without a `limit` needs one: `relay.zapstore.dev` has refused
+`{kinds, since}` since 2026-12-01, and the shipped config gives it
+`forward_limit = 99`. Each time the forward subscription opens, the relay then
+replays at most that many stored events, the newest by `created_at`, shared by
+every kind in the REQ. Events beyond them, published while nozzl was not
+subscribed, are lost silently, since the checkpoint moves on: only a walk of the
+relay recovers them. Live delivery is unaffected. Where this document says that
+a re-issue or a reconnect replays from the checkpoint, a relay's
+`forward_limit` caps that replay. Validation rejects 0, which asks for no stored
+events at all.
 
 `kinds.toml`:
 
@@ -599,7 +614,7 @@ not change is not touched at all.
 Slug is **restart-stable**: editing it mid-run takes effect only after a restart for the archive-side writer/scan metrics (the slug is captured when a writer is spawned and held for its lifetime; the storage scan reads the map per pass but a running writer's label is fixed). The acquirer-side event-flow metric labels DO pick up a hot-reloaded slug immediately, so a mid-run slug edit can briefly produce two series for the same `(relay, kind)` until restart. **v1 limitation (deferred):** the proper "restart-required, ignored-until-restart" treatment (a `warn_on_restart_required` entry that distinguishes a *new* kind's slug from a *changed* existing slug) is not implemented; mid-run slug edits are discouraged. Because slug is off-disk, a slug change no longer fragments on-disk history.
 
 **Hot-reload semantics:**
-- Edits to `relays.toml` apply live: added relays spin up new tasks (with onboarding backfill); removed relays gracefully tear down. A newly-added relay's `only_kinds` is honored at spawn. **Changing `only_kinds` on an already-running relay is also applied live**, as is changing a kind's `only_relays`: `AcquirerConfig::diff` recomputes every surviving relay's *effective* kind set (both allowlists composed) and emits an `UpdateKinds` only for relays whose set actually changed, carrying the kinds that relay newly *gained* as its scoped backfill. A relay whose effective set is unchanged is deliberately left alone — re-issuing there would tear down and replay a working forward sub and discard NOTICE-learned REQ-split state for no change in what is requested. Writer tasks are keyed `(class, kind, shard)` globally rather than per relay, so a relay dropping a kind needs no teardown; the writer simply stops receiving from that source.
+- Edits to `relays.toml` apply live: added relays spin up new tasks (with onboarding backfill); removed relays gracefully tear down. A newly-added relay's `only_kinds` is honored at spawn. **Changing `only_kinds` on an already-running relay is also applied live**, as is changing a kind's `only_relays`: `AcquirerConfig::diff` recomputes every surviving relay's *effective* kind set (both allowlists composed) and emits an `UpdateKinds` only for relays whose set actually changed, carrying the kinds that relay newly *gained* as its scoped backfill. A relay whose effective set is unchanged is deliberately left alone — re-issuing there would tear down and replay a working forward sub and discard NOTICE-learned REQ-split state for no change in what is requested. Writer tasks are keyed `(class, kind, shard)` globally rather than per relay, so a relay dropping a kind needs no teardown; the writer simply stops receiving from that source. A relay's `forward_limit` is applied live the same way: the diff reports a relay whose limit changed, and its relay task re-issues the forward subscription with the new limit, retrying its floored kinds at once.
 - Edits to `kinds.toml` apply live: each relay's forward subscription is closed and re-issued with the new kind set. New kinds **automatically trigger an onboarding backfill** scoped to the new kinds against every configured relay. (No opt-out toggle; assume operators don't fat-finger.)
 - Edits to `nozzl.toml` log a warning if the change requires restart (writer count, storage backend, etc.).
 - A bad config load (parse error, validation failure) logs an error and keeps the old config. We never crash on reload.

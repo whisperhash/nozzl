@@ -147,6 +147,7 @@ impl Acquirer {
                         forward_silence_threshold,
                         probe_timeout,
                         probe_min_interval,
+                        cfg_for_spawn.forward_limit_for(url),
                         // Empty `backfill_kinds` at startup: the relay-task
                         // will consult `CheckpointStore::backfill_state` and
                         // only backfill kinds whose state is Pending or
@@ -171,6 +172,8 @@ impl Acquirer {
     ///  - tears down removed relays,
     ///  - re-issues forward subscriptions on every existing relay if the kind
     ///    list changed,
+    ///  - re-issues the forward subscription of a relay whose forward limit
+    ///    changed,
     ///  - kicks off scoped backfill REQs for newly added kinds against every
     ///    existing relay.
     pub async fn apply_config(&self, cfg: AcquirerConfig) {
@@ -187,6 +190,9 @@ impl Acquirer {
             kinds_removed = ?plan.kinds_removed,
             relays_rescoped = ?plan.relay_kind_updates.iter()
                 .map(|u| format!("{}{:?}", u.url.as_str(), u.gained))
+                .collect::<Vec<_>>(),
+            forward_limits = ?plan.relay_kind_updates.iter()
+                .map(|u| format!("{}={:?}", u.url.as_str(), u.forward_limit))
                 .collect::<Vec<_>>(),
             "config reload: applying diff",
         );
@@ -252,6 +258,7 @@ impl Inner {
         forward_silence_threshold: Duration,
         probe_timeout: Duration,
         probe_min_interval: Duration,
+        forward_limit: Option<u32>,
         backfill_kinds: Vec<u16>,
     ) -> Result<(), String> {
         // 1) Add to the pool (READ flag default; reconnect default true).
@@ -333,6 +340,7 @@ impl Inner {
             forward_silence_threshold,
             probe_timeout,
             probe_min_interval,
+            forward_limit,
             notif_rx,
             backfill_kinds,
         );
@@ -402,6 +410,7 @@ impl Inner {
                         kinds: update.effective.clone(),
                         backfill_kinds: update.gained.clone(),
                         kind_slugs: cfg.kind_slugs.clone(),
+                        forward_limit: update.forward_limit,
                     },
                 )
                 .await;
@@ -441,6 +450,7 @@ impl Inner {
                     forward_silence_threshold,
                     probe_timeout,
                     probe_min_interval,
+                    cfg.forward_limit_for(url),
                     Vec::new(),
                 )
                 .await

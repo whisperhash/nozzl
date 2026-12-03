@@ -339,6 +339,31 @@ pub struct RelayEntry {
     /// configured kinds").
     #[serde(default)]
     pub only_kinds: Option<Vec<u16>>,
+    /// Optional `limit` on this relay's forward subscription. When absent (the
+    /// default), the forward REQ carries no `limit`, and the relay replays
+    /// every stored event since the checkpoint, up to its own cap, before it
+    /// goes live.
+    ///
+    /// Use case: a relay that refuses a REQ with no `limit`. Since 2026-12-01,
+    /// `relay.zapstore.dev` answers the forward REQ `{kinds, since}` with
+    /// CLOSED "filters are too vague", while the same REQ with an explicit
+    /// `limit` below 100 is accepted.
+    ///
+    /// The cost: each time the forward sub opens (startup, reconnect,
+    /// re-issue), the relay replays at most this many stored events, the
+    /// newest by `created_at` first, shared by every kind in the REQ. When more
+    /// than that many are published while nozzl is not subscribed, the older
+    /// ones are not fetched by the forward sub, and neither is an event
+    /// backdated behind them. The loss is silent, because the checkpoint only
+    /// moves forward: only a walk of the relay recovers those events. Live
+    /// delivery is unaffected: NIP-01's `limit` applies to the stored events
+    /// alone.
+    ///
+    /// Hot-reloadable: `apply_config` re-issues the forward sub of a relay
+    /// whose `forward_limit` changed, and retries its floored kinds at once.
+    /// Validation rejects 0, which asks for no stored events at all.
+    #[serde(default)]
+    pub forward_limit: Option<u32>,
 }
 
 // See the note on `RelayEntry`: this is what stops an older binary from
@@ -663,6 +688,16 @@ impl Config {
                         )));
                     }
                 }
+            }
+            // `limit: 0` asks a relay for no stored events, so the forward sub
+            // would replay nothing on a reconnect and lose every event
+            // published while it was down.
+            if relay.forward_limit == Some(0) {
+                return Err(ConfigError::validation(format!(
+                    "relay {:?} has forward_limit = 0, which asks for no stored events; \
+                     omit the field for no limit",
+                    relay.url
+                )));
             }
         }
 

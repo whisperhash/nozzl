@@ -119,6 +119,11 @@ pub struct RelayEntry {
     /// in the binary surfaces the change to the operator.
     #[serde(default)]
     pub only_kinds: Option<Vec<u16>>,
+    /// Optional `limit` on this relay's forward subscription; absent, the
+    /// forward REQ carries none. Validated at load: not 0. Hot-reloadable: a
+    /// change re-issues the relay's forward subscription.
+    #[serde(default)]
+    pub forward_limit: Option<u32>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, Hash)]
